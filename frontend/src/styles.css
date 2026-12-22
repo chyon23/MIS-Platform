@@ -153,3 +153,22 @@ ul.alerts { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap
 
 .ai-summary { border-left: 3px solid #4b3aa8; padding: 0.25rem 0 0.25rem 0.75rem; margin: 0.75rem 0; }
 label.grow { flex: 1 1 420px; }
+
+/* dashboard */
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1rem; }
+.kpi-card { display: flex; flex-direction: column; gap: 0.25rem; cursor: pointer; min-width: 0; }
+.kpi-card.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.kpi-card .kpi-name { text-align: left; font-weight: 600; text-decoration: none; color: var(--ink); }
+.kpi-card .hero { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .crosshair { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart .axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line);
+  border-radius: 6px; padding: 0.35rem 0.5rem; font-size: 0.8rem; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08); min-width: 140px; }
+.chart .tip i, .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 0.35rem 0 0.15rem; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-bottom: 0.5rem; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+ul.plain { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
+.card code { overflow-wrap: anywhere; }

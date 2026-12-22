@@ -48,13 +48,30 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
         branches = {r["branch_code"]: (Decimal(r["achievement_pct"]) if r["achievement_pct"] and r["day_status"] == "accepted"
                                        else None) for r in flash["rows"]}
         total = flash["total"]["achievement_pct"]
+        if not any(r["day_status"] == "accepted" for r in flash["rows"]):
+            total = None  # no accepted file that day: a gap, not a 0% day
         return {"branches": branches, "total": Decimal(total) if total else None,
                 "status": {r["branch_code"]: r["day_status"] for r in flash["rows"]}}
 
     rows, status = _accepted_rows(cur, kpi["report_type"], business_date)
 
-    def numbers(data_rows):
-        return [Decimal(str(d[kpi["field"]])) for d in data_rows if d.get(kpi["field"]) is not None]
+    def numbers(data_rows, field=None):
+        field = field or kpi["field"]
+        return [Decimal(str(d[field])) for d in data_rows if d.get(field) is not None]
+
+    if kpi["agg"] == "ratio":  # sum(field) / sum(denominator) x 100, weighted the same way for branches and total
+        branches, num_all, den_all = {}, Decimal(0), Decimal(0)
+        for code, st in status.items():
+            if st != "accepted":
+                branches[code] = None
+                continue
+            num = sum(numbers(rows[code]), Decimal(0))
+            den = sum(numbers(rows[code], kpi["denominator"]), Decimal(0))
+            branches[code] = (num * 100 / den).quantize(Q) if den else None
+            num_all += num
+            den_all += den
+        total = (num_all * 100 / den_all).quantize(Q) if den_all else None
+        return {"branches": branches, "total": total, "status": status}
 
     branches, all_sum, all_count = {}, Decimal(0), 0
     for code, st in status.items():
@@ -82,6 +99,18 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
     else:
         total = (all_sum / all_count).quantize(Q) if all_count else None
     return {"branches": branches, "total": total, "status": status}
+
+
+MAX_SERIES_DAYS = 92
+
+
+def series(cur, kpi: dict, start: dt.date, end: dt.date) -> list[tuple[dt.date, dict]]:
+    """kpi_values for every day from start to end (inclusive). Missing days stay None, never 0."""
+    # shortcut: one kpi_values call per day (a few queries each), fine up to ~92 days; batch it if feeds get slow.
+    days = (end - start).days + 1
+    if not 0 < days <= MAX_SERIES_DAYS:
+        raise ValueError(f"date range must be 1 to {MAX_SERIES_DAYS} days")
+    return [(d, kpi_values(cur, kpi, d)) for d in (start + dt.timedelta(n) for n in range(days))]
 
 
 # ---------- statistical signals (Phase 3, no AI) ----------

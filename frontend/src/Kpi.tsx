@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, Me, ReportType } from "./api";
 import { serverText, today, useT } from "./i18n";
 
-type Agg = "sum" | "count" | "avg" | "achievement";
+type Agg = "sum" | "count" | "avg" | "achievement" | "ratio";
 interface KpiValue {
   code: string; version: number; name: string; unit: string | null; agg: Agg; total: string | null;
   total_alert: "warn" | "critical" | null;
@@ -26,14 +26,15 @@ const ALERT_TONE = { warn: "late", critical: "missing" } as const;
 
 function KpiForm({ reportTypes, onSaved }: { reportTypes: ReportType[]; onSaved: () => void }) {
   const t = useT();
-  const [f, setF] = useState({ code: "", name: "", report_type: reportTypes[0]?.code ?? "", agg: "sum" as Agg, field: "", unit: "" });
+  const [f, setF] = useState({ code: "", name: "", report_type: reportTypes[0]?.code ?? "", agg: "sum" as Agg, field: "", denominator: "", unit: "" });
   const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
   const numeric = reportTypes.find((r) => r.code === f.report_type)?.fields.filter((x) => x.type === "number" || x.type === "integer") ?? [];
   async function submit(e: FormEvent) {
     e.preventDefault();
     try {
       const r = await api<{ version: number }>("/kpis", { method: "POST", body: JSON.stringify({
-        ...f, field: f.agg === "count" ? null : f.field || numeric[0]?.name, unit: f.unit || null }) });
+        ...f, field: f.agg === "count" ? null : f.field || numeric[0]?.name, unit: f.unit || null,
+        denominator: f.agg === "ratio" ? f.denominator || numeric[1]?.name || numeric[0]?.name : null }) });
       setMsg({ kind: "ok", text: `${t.saved} (${t.version} ${r.version})` });
       onSaved();
     } catch (err) {
@@ -48,18 +49,25 @@ function KpiForm({ reportTypes, onSaved }: { reportTypes: ReportType[]; onSaved:
                                  onChange={(e) => setF({ ...f, code: e.target.value.toLowerCase() })} /></label>
         <label>{t.name}<input required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
         <label>{t.reportType}
-          <select value={f.report_type} onChange={(e) => setF({ ...f, report_type: e.target.value, field: "" })}>
+          <select value={f.report_type} onChange={(e) => setF({ ...f, report_type: e.target.value, field: "", denominator: "" })}>
             {reportTypes.map((r) => <option key={r.code} value={r.code}>{r.name}</option>)}
           </select>
         </label>
         <label>{t.calculation}
           <select value={f.agg} onChange={(e) => setF({ ...f, agg: e.target.value as Agg })}>
-            {(["sum", "count", "avg", "achievement"] as Agg[]).map((a) => <option key={a} value={a}>{t[`agg_${a}`]}</option>)}
+            {(["sum", "count", "avg", "achievement", "ratio"] as Agg[]).map((a) => <option key={a} value={a}>{t[`agg_${a}`]}</option>)}
           </select>
         </label>
         {f.agg !== "count" && (
           <label>{t.fieldName}
             <select value={f.field || numeric[0]?.name || ""} onChange={(e) => setF({ ...f, field: e.target.value })}>
+              {numeric.map((x) => <option key={x.name}>{x.name}</option>)}
+            </select>
+          </label>
+        )}
+        {f.agg === "ratio" && (
+          <label>{t.denominator}
+            <select value={f.denominator || numeric[1]?.name || numeric[0]?.name || ""} onChange={(e) => setF({ ...f, denominator: e.target.value })}>
               {numeric.map((x) => <option key={x.name}>{x.name}</option>)}
             </select>
           </label>

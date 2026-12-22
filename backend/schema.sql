@@ -400,6 +400,36 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT id, tenant_id, branch_id, report_types, secret_hash FROM api_keys WHERE id = p_id AND revoked_at IS NULL
 $$;
 
+-- Read-only data feed keys (Power BI, Excel Power Query): a key reads only the report types it lists.
+CREATE TABLE IF NOT EXISTS feed_keys (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id    uuid NOT NULL REFERENCES tenants(id),
+    name         text NOT NULL,
+    report_types text[] NOT NULL,
+    secret_hash  text NOT NULL,
+    created_by   uuid REFERENCES users(id),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz,
+    revoked_at   timestamptz
+);
+ALTER TABLE feed_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE feed_keys FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON feed_keys;
+CREATE POLICY tenant_isolation ON feed_keys
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+
+CREATE OR REPLACE FUNCTION feed_key_lookup(p_id uuid)
+RETURNS TABLE (id uuid, tenant_id uuid, report_types text[], secret_hash text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT id, tenant_id, report_types, secret_hash FROM feed_keys WHERE id = p_id AND revoked_at IS NULL
+$$;
+
+-- Ratio KPIs (e.g. present / on roll): sum(field) / sum(denominator) x 100
+ALTER TABLE kpis ADD COLUMN IF NOT EXISTS denominator text;
+ALTER TABLE kpis DROP CONSTRAINT IF EXISTS kpis_agg_check;
+ALTER TABLE kpis ADD CONSTRAINT kpis_agg_check CHECK (agg IN ('sum','count','avg','achievement','ratio'));
+
 -- App role: owns nothing, no BYPASSRLS, audit log is insert/select only.
 DO $$
 BEGIN
@@ -428,6 +458,8 @@ GRANT SELECT, INSERT, UPDATE ON kpi_thresholds TO mis_app;
 GRANT SELECT, INSERT ON api_keys TO mis_app;
 GRANT UPDATE (last_used_at, revoked_at) ON api_keys TO mis_app;
 GRANT SELECT, INSERT, UPDATE ON tenant_settings TO mis_app;
+GRANT SELECT, INSERT ON feed_keys TO mis_app;
+GRANT UPDATE (last_used_at, revoked_at) ON feed_keys TO mis_app;
 GRANT SELECT, INSERT ON ai_drafts TO mis_app;
 GRANT UPDATE (notified) ON kpi_alerts TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
@@ -435,6 +467,8 @@ GRANT SELECT, INSERT, DELETE ON login_failures TO mis_app;
 GRANT USAGE ON SEQUENCE login_failures_id_seq TO mis_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM mis_app;
 GRANT USAGE ON SEQUENCE audit_log_id_seq TO mis_app;
+REVOKE ALL ON FUNCTION feed_key_lookup(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION feed_key_lookup(uuid) TO mis_app;
 REVOKE ALL ON FUNCTION auth_lookup(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION auth_lookup(text) TO mis_app;
 REVOKE ALL ON FUNCTION list_tenant_ids() FROM PUBLIC;

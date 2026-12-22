@@ -8,7 +8,8 @@ interface UserRow {
   id: string; email: string; role: Role; branch_id: string | null; branch_code: string | null;
   is_active: boolean; mfa: boolean;
 }
-interface Rule { type: "product"; fields: string[]; equals: string; severity: "block" | "warn" }
+interface Rule { type: "product" | "sum" | "lte"; fields: string[]; equals: string; severity: "block" | "warn" }
+const ruleText = (r: Rule) => (r.type === "lte" ? `${r.fields[0]} ≤ ${r.equals}` : `${r.fields.join(r.type === "sum" ? " + " : " × ")} = ${r.equals}`);
 interface FullReportType extends ReportType { rules: Rule[]; expected_branches: string[] | null }
 
 const ROLES: Role[] = ["admin", "mis_officer", "approver", "submitter", "viewer"];
@@ -239,8 +240,9 @@ function ReportTypes({ onChanged }: { onChanged: () => void }) {
   const names = draft.fields.map((f) => f.name);
   const setField = (i: number, patch: Partial<FieldSpec>) =>
     setDraft({ ...draft, fields: draft.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
-  const rule = draft.rules[0];
-  const setRule = (r: Rule | null) => setDraft({ ...draft, rules: r ? [r] : [] });
+  const rule = draft.rules.find((r) => r.type === "product");  // the editor handles one product check
+  const others = draft.rules.filter((r) => r !== rule);
+  const setRule = (r: Rule | null) => setDraft({ ...draft, rules: r ? [...others, r] : others });
   const num = (v: string) => (v === "" ? undefined : Number(v));
 
   async function save() {
@@ -346,6 +348,9 @@ function ReportTypes({ onChanged }: { onChanged: () => void }) {
           </label>
         )}
       </div>
+      {others.length > 0 && (
+        <p className="muted">{t.ruleOthers}: {others.map((r) => <code key={ruleText(r)}>{ruleText(r)} </code>)}</p>
+      )}
       <p className="muted">{t.fieldsHelp}</p>
       <button type="button" onClick={save}>{t.save}</button>
       {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
@@ -475,6 +480,116 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
   );
 }
 
+interface Template { key: "production" | "headcount"; name: string; report_type: string; kpis: string[] }
+
+function Templates({ onTypesChanged }: { onTypesChanged: () => void }) {
+  const t = useT();
+  const [list, setList] = useState<Template[]>([]);
+  const [msg, setMsg] = useState<Msg>(null);
+  useEffect(() => { api<Template[]>("/templates").then(setList); }, []);
+  async function add(key: string) {
+    try {
+      const r = await api<{ created: string[] }>(`/templates/${key}`, { method: "POST", body: "{}" });
+      setMsg({ kind: "ok", text: r.created.length ? t.templateDone.replace("{list}", r.created.map((c) => c.split(":")[1]).join(", "))
+                                                  : t.templateNothing });
+      onTypesChanged();
+    } catch (err) {
+      setMsg({ kind: "error", text: serverText(t, err instanceof Error ? err.message : String(err)) });
+    }
+  }
+  return (
+    <section className="card">
+      <h2>{t.templates}</h2>
+      <p className="muted">{t.templatesHelp}</p>
+      <ul className="plain">
+        {list.map((x) => (
+          <li key={x.key}>
+            <button type="button" className="secondary" onClick={() => add(x.key)}>{t.useTemplate}</button>{" "}
+            {t[`tpl_${x.key}`]} <small className="muted">({x.report_type}; KPI: {x.kpis.join(", ")})</small>
+          </li>
+        ))}
+      </ul>
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
+interface FeedKey { id: string; name: string; report_types: string[]; last_used_at: string | null; revoked_at: string | null }
+
+function FeedKeys() {
+  const t = useT();
+  const [keys, setKeys] = useState<FeedKey[]>([]);
+  const [types, setTypes] = useState<ReportType[]>([]);
+  const [form, setForm] = useState({ name: "", report_types: [] as string[] });
+  const [newKey, setNewKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => {
+    api<FeedKey[]>("/feed/keys").then(setKeys);
+    api<ReportType[]>("/report-types").then(setTypes);
+  }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+
+  async function create(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      const r = await api<{ key: string }>("/feed/keys", { method: "POST", body: JSON.stringify(form) });
+      setNewKey(r.key);
+      setForm({ name: "", report_types: [] });
+      load();
+    } catch (err) {
+      setError(serverText(t, err instanceof Error ? err.message : String(err)));  // never retried: a retry could make an unseen key
+    }
+  }
+
+  return (
+    <section className="card">
+      <h2>{t.feedTitle}</h2>
+      <p className="muted">{t.feedHelp}</p>
+      <p className="muted">{t.feedUrls} <code>/api/feed/kpis.csv?date_from=2026-12-01&amp;date_to=2026-12-31</code>{" "}
+        <code>/api/feed/rows.csv?report_type=…&amp;date_from=…&amp;date_to=…</code></p>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>{t.name}</th><th>{t.reportTypes}</th><th>{t.lastUsed}</th><th /></tr></thead>
+          <tbody>
+            {keys.map((k) => (
+              <tr key={k.id} className={k.revoked_at ? "inactive" : ""}>
+                <td>{k.name}</td><td><small>{k.report_types.join(", ")}</small></td>
+                <td>{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—"}</td>
+                <td>{k.revoked_at ? <span className="muted">{t.revoked}</span>
+                  : <button type="button" className="link" onClick={() => run(`/feed/keys/${k.id}/revoke`, "POST", {}, t.saved)}>{t.revoke}</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {newKey && (
+        <p className="msg late" role="status">{t.feedKeyOnce} <b className="mono">{newKey}</b>{" "}
+          <button type="button" className="link" onClick={() => setNewKey(null)}>{t.hide}</button></p>
+      )}
+      <form onSubmit={create}>
+        <label>{t.name}<input required maxLength={100} placeholder="Power BI" value={form.name}
+                              onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+        <fieldset className="who">
+          <legend>{t.mayRead}</legend>
+          {types.map((x) => (
+            <label key={x.code} className="inline">
+              <input type="checkbox" checked={form.report_types.includes(x.code)}
+                     onChange={(e) => setForm({ ...form, report_types: e.target.checked
+                       ? [...form.report_types, x.code] : form.report_types.filter((c) => c !== x.code) })} />
+              {x.name}
+            </label>
+          ))}
+        </fieldset>
+        <button disabled={form.report_types.length === 0}>{t.newKey}</button>
+      </form>
+      {error && <p className="msg error" role="alert">{error}</p>}
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
 function AiSettings() {
   const t = useT();
   const [status, setStatus] = useState<AiStatus | null>(null);
@@ -506,12 +621,16 @@ function AiSettings() {
 }
 
 export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChanged: () => void }) {
+  const [typesVersion, setTypesVersion] = useState(0);  // remounts the sections that list report types
+  const typesChanged = () => { setTypesVersion((v) => v + 1); onReportTypesChanged(); };
   return (
     <div className="stack">
-      <ReportTypes onChanged={onReportTypesChanged} />
+      <Templates onTypesChanged={typesChanged} />
+      <ReportTypes key={`rt${typesVersion}`} onChanged={onReportTypesChanged} />
       <Branches />
       {me.role === "admin" && <Users me={me} />}
-      {me.role === "admin" && <Connectors onTypesChanged={onReportTypesChanged} />}
+      {me.role === "admin" && <Connectors key={`c${typesVersion}`} onTypesChanged={typesChanged} />}
+      {me.role === "admin" && <FeedKeys key={`f${typesVersion}`} />}
       {me.role === "admin" && <AiSettings />}
     </div>
   );

@@ -51,6 +51,17 @@ Ports in use? Set `HTTP_PORT` / `HTTPS_PORT` in the shell before `up` (e.g. `HTT
 Backups live in the `backups` volume on the same machine: that protects against mistakes, not against losing
 the machine. Copy them off-site regularly (and keep the key separately).
 
+## Power BI or Excel (data feed)
+
+1. Setup > Data feed: create a key, tick the reports it may read, copy the key (shown once).
+2. Power BI Desktop: Get Data > Web > Advanced. URL, for example
+   `https://<your server>/api/feed/kpis.csv?date_from=2026-12-01&date_to=2026-12-31`
+   (KPIs, up to 92 days) or `.../api/feed/rows.csv?report_type=daily_sales&date_from=...&date_to=...` (rows, up to 366 days).
+   Add an HTTP request header `X-Api-Key` with the key. Choose Anonymous access (the key is the credential).
+   Excel: Data > Get Data > From Web, the same URL and header.
+3. Empty `value` with `status` missing or not_accepted means no accepted file that day: treat it as unknown, not 0.
+- A key can only read. Revoke it in Setup when a report or person no longer needs it; every read is in the audit log.
+
 ## Turning on AI (Claude)
 
 1. Get an API key: Claude Console (https://platform.claude.com) > API keys. On a server always use a key

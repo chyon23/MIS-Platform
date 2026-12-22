@@ -73,10 +73,17 @@ class FieldSpec(BaseModel):
 
 
 class ProductRule(BaseModel):
-    type: Literal["product"] = "product"
-    fields: list[str] = Field(min_length=2, max_length=3)
+    """product: fields multiplied = equals; sum: fields added = equals; lte: fields[0] <= equals."""
+    type: Literal["product", "sum", "lte"] = "product"
+    fields: list[str] = Field(min_length=1, max_length=4)
     equals: str
     severity: Literal["block", "warn"] = "warn"
+
+    @model_validator(mode="after")
+    def arity(self):
+        if (self.type == "lte") != (len(self.fields) == 1) or (self.type == "product" and len(self.fields) > 3):
+            raise ValueError("lte takes one field; product 2-3; sum 2-4")
+        return self
 
 
 class FieldsIn(BaseModel):

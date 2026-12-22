@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from . import audit
 from .db import tx
 from .deps import EMAIL, User, require
-from .kpi import anomaly, breaches, check, current_kpis, history, kpi_values
+from .kpi import anomaly, breaches, check, current_kpis, history, kpi_values, series
 from .portal import STAFF, as_uuid
 
 router = APIRouter(prefix="/kpis")
@@ -27,7 +27,8 @@ class KpiIn(BaseModel):
     description: str | None = Field(None, max_length=1000)
     report_type: str
     field: str | None = None
-    agg: Literal["sum", "count", "avg", "achievement"]
+    agg: Literal["sum", "count", "avg", "achievement", "ratio"]
+    denominator: str | None = None  # ratio only: sum(field) / sum(denominator) x 100
     unit: str | None = Field(None, max_length=20)
 
 
@@ -48,13 +49,16 @@ def save_kpi(body: KpiIn, user: User = Depends(require(*STAFF))):
         numeric = {f["name"] for f in rt["fields"] if f.get("type") in ("number", "integer")}
         if body.agg != "count" and body.field not in numeric:
             raise HTTPException(422, f"'{body.field}' is not a number field of '{body.report_type}'")
+        if body.agg == "ratio" and body.denominator not in numeric:
+            raise HTTPException(422, f"'{body.denominator}' is not a number field of '{body.report_type}'")
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"kpi:{body.code}",))
         cur.execute("SELECT coalesce(max(version), 0) + 1 AS v FROM kpis WHERE code = %s", (body.code,))
         version = cur.fetchone()["v"]
         cur.execute("INSERT INTO kpis (tenant_id, code, version, name, description, report_type, field, agg, unit,"
-                    " created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    " denominator, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (user.tenant_id, body.code, version, body.name, body.description, body.report_type,
-                     None if body.agg == "count" else body.field, body.agg, body.unit, user.id))
+                     None if body.agg == "count" else body.field, body.agg, body.unit,
+                     body.denominator if body.agg == "ratio" else None, user.id))
         audit.record(cur, user.tenant_id, user.id, "kpi.saved", f"kpi:{body.code}:v{version}", body.model_dump())
     return {"code": body.code, "version": version}
 
@@ -118,6 +122,25 @@ def toggle_threshold(threshold_id: str, body: ThresholdPatch, user: User = Depen
     return {"id": threshold_id, "active": body.active}
 
 
+@router.get("/trend")
+def trend(end: dt.date, days: int = 30, user: User = Depends(require(*READERS))):
+    """Daily values of every current KPI for the dashboard. None = no accepted file that day (a gap, never 0)."""
+    start = end - dt.timedelta(days=days - 1)
+    with tx(user.tenant_id, user.id) as cur:
+        out = []
+        for k in current_kpis(cur):
+            try:
+                points = series(cur, k, start, end)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            branches = sorted({b for _, v in points for b in v["branches"]})
+            out.append({"code": k["code"], "version": k["version"], "name": k["name"], "unit": k["unit"], "agg": k["agg"],
+                        "dates": [d.isoformat() for d, _ in points],
+                        "total": [_plain(v["total"]) for _, v in points],
+                        "branches": {b: [_plain(v["branches"].get(b)) for _, v in points] for b in branches}})
+        return out
+
+
 @router.get("/values")
 def values(business_date: dt.date, user: User = Depends(require(*READERS))):
     """Every current KPI for one date: value per branch and in total, with the thresholds each one crosses."""
@@ -135,7 +158,8 @@ def values(business_date: dt.date, user: User = Depends(require(*READERS))):
                     if level != "critical":
                         crossed[branch] = th["severity"]
             out.append({"code": k["code"], "version": k["version"], "name": k["name"], "unit": k["unit"], "agg": k["agg"],
-                        "report_type": k["report_type"], "field": k["field"], "total": _plain(v["total"]),
+                        "report_type": k["report_type"], "field": k["field"], "denominator": k.get("denominator"),
+                        "total": _plain(v["total"]),
                         "branches": [{"branch_code": b, "value": _plain(val), "status": v["status"].get(b),
                                       "alert": crossed.get(b),
                                       # statistical signal: worth a look, not a conclusion

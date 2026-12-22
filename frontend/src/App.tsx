@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, clearToken, getAiStatus, getToken, Me, ReportType } from "./api";
 import { Login, MfaSetup } from "./Auth";
+import { Dashboard } from "./Dashboard";
 import { Ask } from "./Ask";
 import { Kpi } from "./Kpi";
 import { Masters } from "./Masters";
@@ -17,7 +18,7 @@ export default function App() {
   const [lang, setLang] = useState<Lang>((localStorage.getItem("mis_lang") as Lang) ?? "bn");
   const [me, setMe] = useState<Me | null>(null);
   const [reportTypes, setReportTypes] = useState<ReportType[]>([]);
-  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "kpi" | "ask" | "setup">("board");
+  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "dash" | "kpi" | "ask" | "setup">("board");
   const [checked, setChecked] = useState(false);
   const t = STRINGS[lang];
 
@@ -73,7 +74,7 @@ export default function App() {
     const canUpload = me.role === "admin" || me.role === "mis_officer";
     const canReports = canUpload || me.role === "approver";
     const tabs = [["board", t.tabBoard, true], ["upload", t.tabUpload, canUpload], ["masters", t.tabMasters, canUpload],
-                  ["kpi", t.tabKpi, true], ["ask", t.tabAsk, aiOn], ["reports", t.tabReports, canReports], ["recon", t.tabRecon, canReports],
+                  ["dash", t.tabDash, true], ["kpi", t.tabKpi, true], ["ask", t.tabAsk, aiOn], ["reports", t.tabReports, canReports], ["recon", t.tabRecon, canReports],
                   ["setup", t.tabSetup, canUpload]] as const;
     body = (
       <>
@@ -86,6 +87,7 @@ export default function App() {
           : tab === "masters" && canUpload ? <Masters />
           : tab === "reports" && canReports ? <Reports me={me} reportTypes={reportTypes} />
           : tab === "recon" && canReports ? <Recon me={me} reportTypes={reportTypes} />
+          : tab === "dash" ? <Dashboard />
           : tab === "kpi" ? <Kpi me={me} reportTypes={reportTypes} />
           : tab === "ask" && aiOn ? <Ask />
           : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} />

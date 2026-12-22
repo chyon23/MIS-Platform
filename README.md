@@ -62,5 +62,11 @@ Claude (Anthropic SDK, `claude-opus-5-6`), off until the server enables it and a
 - **Report summary drafts** in Bangla or English; every number must appear in the report's figures (dates checked whole), else standard text is used. Included in the report email, labelled.
 - **Ask tab:** a question in Bangla or English becomes "KPI, branch, date"; the figure is computed by code and labelled Verified with its source.
 
+## Dashboard, data feed and templates (done)
+
+- **Dashboard tab:** every KPI as a card (latest value and a trend line), and per branch with a table view. A day with no accepted file is a gap in the line, never 0.
+- **Data feed for Power BI / Excel / Looker Studio:** read-only CSV (`/api/feed/kpis.csv`, `/api/feed/rows.csv`) with a feed key that reads only the report types it lists. Every read is audited. Setup in DEPLOY.md.
+- **Templates:** daily production (line-wise target, produced, rejected; rejected > produced is refused) and daily headcount per department (totals only, no names or IDs; present + absent + leave must equal on roll). Each comes with its KPIs, including the new **ratio** KPI (sum of one field ÷ sum of another, weighted correctly in the total).
+
 ### What is left
-Everything in the roadmap through Phase 3 is built. What remains needs real customers: Phase 0 interviews and a pilot, testing with real branch files, a real TallyPrime, real SMTP/WhatsApp/Anthropic keys; Phase 4 (HR/attendance, enterprise security) only on demand.
+Everything in the roadmap through Phase 3 is built. What remains needs real customers: Phase 0 interviews and a pilot, testing with real branch files, a real TallyPrime, real SMTP/WhatsApp/Anthropic keys; Phase 4 (person-level attendance, enterprise security) only on demand.

@@ -186,6 +186,17 @@ def apply_mapping(rows: list[list], header_row: int, columns: dict, fields: list
                         issues.append(issue("product_mismatch", excel_row, rule["equals"], total,
                                             rule.get("severity", "warn"), expected=round(expected, 2),
                                             factors="×".join(rule["fields"])))
+            elif rule.get("type") == "sum":
+                parts = [record.get(n) for n in rule["fields"]]
+                total = record.get(rule["equals"])
+                if None not in parts and total is not None and abs(sum(parts) - total) > 0.01:
+                    issues.append(issue("sum_mismatch", excel_row, rule["equals"], total, rule.get("severity", "warn"),
+                                        expected=round(sum(parts), 2), factors="+".join(rule["fields"])))
+            elif rule.get("type") == "lte":
+                small, big = record.get(rule["fields"][0]), record.get(rule["equals"])
+                if small is not None and big is not None and small > big:
+                    issues.append(issue("above_field", excel_row, rule["fields"][0], small, rule.get("severity", "warn"),
+                                        other=rule["equals"], limit=big))
         if key_fields:
             key = tuple(record.get(k) for k in key_fields)
             if all(k is not None for k in key):
