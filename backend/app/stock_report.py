@@ -62,7 +62,8 @@ def stock_position(cur, report_type: str, business_date: dt.date, sku_field: str
 
     cur.execute("SELECT code_norm, name, unit_price, reorder_level FROM skus WHERE active")
     master = {r["code_norm"]: r for r in cur.fetchall()}
-    cur.execute("SELECT id, code, name FROM branches ORDER BY code")
+    cur.execute("SELECT id, code, name FROM branches b WHERE (SELECT expected_branches IS NULL"
+                " OR b.id = ANY(expected_branches) FROM report_types WHERE id = %s) ORDER BY code", (rt["id"],))
     branches = cur.fetchall()
 
     def value_of(items: dict) -> tuple[Decimal, int]:

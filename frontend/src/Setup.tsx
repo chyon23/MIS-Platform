@@ -9,7 +9,7 @@ interface UserRow {
   is_active: boolean; mfa: boolean;
 }
 interface Rule { type: "product"; fields: string[]; equals: string; severity: "block" | "warn" }
-interface FullReportType extends ReportType { rules: Rule[] }
+interface FullReportType extends ReportType { rules: Rule[]; expected_branches: string[] | null }
 
 const ROLES: Role[] = ["admin", "mis_officer", "approver", "submitter", "viewer"];
 const TYPES: FieldSpec["type"][] = ["text", "number", "integer", "date"];
@@ -199,7 +199,9 @@ function ReportTypes({ onChanged }: { onChanged: () => void }) {
   const [code, setCode] = useState("");
   const [draft, setDraft] = useState<FullReportType | null>(null);
   const [fresh, setFresh] = useState({ code: "", name: "", cutoff: "10:00" });
+  const [branches, setBranches] = useState<Branch[]>([]);
   const load = useCallback(() => {
+    api<Branch[]>("/branches").then(setBranches);
     api<FullReportType[]>("/report-types").then((r) => {
       setTypes(r);
       setCode((c) => c || r[0]?.code || "");
@@ -232,7 +234,8 @@ function ReportTypes({ onChanged }: { onChanged: () => void }) {
 
   async function save() {
     if (!draft) return;
-    const ok = await run(`/report-types/${draft.code}`, "PATCH", { name: draft.name, cutoff: draft.cutoff.slice(0, 5) }, t.saved);
+    const ok = await run(`/report-types/${draft.code}`, "PATCH", { name: draft.name, cutoff: draft.cutoff.slice(0, 5),
+                                                                   expected_branches: draft.expected_branches }, t.saved);
     if (ok) await run(`/report-types/${draft.code}/fields`, "PUT",
                       { fields: draft.fields, key_fields: draft.key_fields.filter((k) => names.includes(k)), rules: draft.rules }, t.saved);
   }
@@ -249,6 +252,23 @@ function ReportTypes({ onChanged }: { onChanged: () => void }) {
         <label>{t.name}<input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
         <label>{t.cutoff}<input type="time" value={draft.cutoff.slice(0, 5)} onChange={(e) => setDraft({ ...draft, cutoff: e.target.value })} /></label>
       </div>
+
+      <fieldset className="who">
+        <legend>{t.whoSends}</legend>
+        <label className="inline">
+          <input type="checkbox" checked={draft.expected_branches === null}
+                 onChange={(e) => setDraft({ ...draft, expected_branches: e.target.checked ? null : branches.map((b) => b.id) })} />
+          {t.allBranches}
+        </label>
+        {draft.expected_branches !== null && branches.map((b) => (
+          <label key={b.id} className="inline">
+            <input type="checkbox" checked={draft.expected_branches!.includes(b.id)}
+                   onChange={(e) => setDraft({ ...draft, expected_branches: e.target.checked
+                     ? [...draft.expected_branches!, b.id] : draft.expected_branches!.filter((x) => x !== b.id) })} />
+            {b.code}
+          </label>
+        ))}
+      </fieldset>
 
       <div className="table-wrap">
         <table className="fields">

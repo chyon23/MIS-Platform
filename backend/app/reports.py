@@ -46,7 +46,8 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
                 " FROM submission_rows WHERE submission_id = ANY(%s) GROUP BY submission_id",
                 (amount_field, [r["id"] for r in accepted]))
     totals = {r["submission_id"]: r for r in cur.fetchall()}
-    cur.execute("SELECT id, code, name FROM branches ORDER BY code")
+    cur.execute("SELECT id, code, name FROM branches b WHERE (SELECT expected_branches IS NULL"
+                " OR b.id = ANY(expected_branches) FROM report_types WHERE id = %s) ORDER BY code", (rt["id"],))
     branches = cur.fetchall()
     cur.execute("SELECT branch_id, amount FROM targets WHERE month = %s", (month_start,))
     targets = {r["branch_id"]: r["amount"] for r in cur.fetchall()}

@@ -107,7 +107,8 @@ class ReportTypeIn(FieldsIn):
 @router.get("/report-types")
 def list_report_types(user: User = Depends(current_user)):
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT code, name, cutoff, timezone, fields, key_fields, rules FROM report_types ORDER BY code")
+        cur.execute("SELECT code, name, cutoff, timezone, fields, key_fields, rules, expected_branches FROM report_types"
+                    " ORDER BY code")
         return cur.fetchall()
 
 
@@ -130,6 +131,7 @@ def create_report_type(body: ReportTypeIn, user: User = Depends(require(*STAFF))
 class ReportTypePatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=200)
     cutoff: dt.time | None = None
+    expected_branches: list[str] | None = None  # send null for "every branch"
 
 
 @router.patch("/report-types/{code}")
@@ -139,6 +141,14 @@ def update_report_type(code: str, body: ReportTypePatch, user: User = Depends(re
                     " WHERE code = %s RETURNING code", (body.name, body.cutoff, code))
         if not cur.fetchone():
             raise HTTPException(404, "Unknown report type")
+        if "expected_branches" in body.model_fields_set:
+            ids = None
+            if body.expected_branches is not None:
+                ids = sorted({as_uuid(b, "branch") for b in body.expected_branches})
+                cur.execute("SELECT count(*) AS n FROM branches WHERE id = ANY(%s::uuid[])", (ids,))
+                if cur.fetchone()["n"] != len(ids) or not ids:
+                    raise HTTPException(422, "Unknown branch in the list (or the list is empty)")
+            cur.execute("UPDATE report_types SET expected_branches = %s::uuid[] WHERE code = %s", (ids, code))
         audit.record(cur, user.tenant_id, user.id, "report_type.updated", f"report_type:{code}",
                      body.model_dump(mode="json", exclude_none=True))
     return {"code": code}
@@ -230,7 +240,8 @@ def status_rows(cur, report_type: str, business_date: dt.date | None, branch_id=
                        min(x.received_at) AS first_at, max(x.received_at) AS last_at, count(*) AS versions
                   FROM submissions x
                  WHERE x.branch_id = b.id AND x.report_type_id = %(rt)s AND x.business_date = %(d)s) s
-         WHERE %(branch)s::uuid IS NULL OR b.id = %(branch)s::uuid
+         WHERE (%(branch)s::uuid IS NULL OR b.id = %(branch)s::uuid)
+           AND (SELECT expected_branches IS NULL OR b.id = ANY(expected_branches) FROM report_types WHERE id = %(rt)s)
          ORDER BY b.code""", {"d": rt["d"], "cutoff": rt["cutoff"], "tz": rt["timezone"], "rt": rt["id"],
                                "branch": branch_id})
     rows = cur.fetchall()

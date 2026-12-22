@@ -39,5 +39,12 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **Stock position report (done):** per branch: SKUs, stock value (SKU master prices), low stock (at or below the master's reorder level), out of stock, negative stock flagged as a data problem, SKUs not in the master, and value change since the branch's previous accepted closing (up to 7 days back). Same approval and distribution workflow; Excel (Stock, Alerts, Sources sheets) and PDF. The Reports tab picks the layout from the report's fields.
 
-### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
-4. Phase 2 (reconciliation, KPI alerts, first ERP connector) once a design partner is live
+## Phase 2, in progress
+
+- **Reconciliation (done):** compare two report types per branch for a date (for example branch sales vs one bank-deposit export from head office). Rule-based matching: exact, within tolerance (Tk and/or %), several records summing to one total; differences and one-sided items become exceptions with links to the source rows. Every exception needs a written explanation; the run is submitted and signed off (or returned with a reason) by a second person; signed-off runs never change. Nothing is written back to any source. Reconciliation tab in the UI.
+- **Expected branches per report type:** choose which branches must send each report (e.g. only head office sends the bank export); boards, reminders and reports follow it.
+
+### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4)
+1. KPI dictionary and threshold alerts
+2. One native connector, chosen by a paying customer (Tally, Odoo or ERPNext)
+3. WhatsApp distribution of approved reports (after checking template approval and per-message cost)

@@ -127,3 +127,14 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 0.75rem; }
 h3 { font-size: 0.95rem; margin: 1.25rem 0 0.5rem; }
 
 .flag-text { color: var(--missing); }
+
+fieldset.side { flex: 1 1 280px; border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem 1rem 0; margin: 0 0 1rem; }
+fieldset.side legend { font-weight: 700; padding: 0 0.3rem; }
+.note-edit { display: flex; gap: 0.5rem; align-items: center; }
+.note-edit input { min-width: 12rem; min-height: 36px; }
+
+fieldset.who { border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 1rem; margin: 0 0 1rem;
+               display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; }
+fieldset.who legend { font-weight: 700; padding: 0 0.3rem; }
+label.inline { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; font-weight: 400; }
+label.inline input { min-height: 0; }

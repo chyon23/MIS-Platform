@@ -127,6 +127,35 @@ def seed(owner_url: str) -> None:
                         " now() - make_interval(days => %s)) RETURNING id",
                         (tenant_id, ids[code], rt["stock"], days_ago, f"{code}_stock.csv", digest, len(data), days_ago))
             process(cur, tenant_id, cur.fetchone()["id"], notify=False)
+
+        # Reconciliation: head office uploads one bank-deposit export; compare it with branch sales.
+        cur.execute("INSERT INTO branches (tenant_id, code, name) VALUES (%s, 'HQ', 'Head office') RETURNING id",
+                    (tenant_id,))
+        hq = cur.fetchone()["id"]
+        stores = [ids[c] for c, _ in BRANCHES]
+        cur.execute("UPDATE report_types SET expected_branches = %s::uuid[] WHERE code IN ('daily_sales', 'stock')", (stores,))
+        cur.execute("INSERT INTO report_types (tenant_id, code, name, cutoff, fields, expected_branches)"
+                    " VALUES (%s, 'bank', 'Bank deposits', '18:00', %s, %s::uuid[]) RETURNING id",
+                    (tenant_id, json.dumps([{"name": "branch", "label": "Branch", "type": "text", "required": True},
+                                            {"name": "ref", "label": "Reference", "type": "text"},
+                                            {"name": "amount", "label": "Amount", "type": "number", "required": True}]),
+                     [hq]))
+        bank_rt = cur.fetchone()["id"]
+        cur.execute("INSERT INTO mappings (tenant_id, branch_id, report_type_id, version, sheet, header_row, columns)"
+                    " VALUES (%s, %s, %s, 1, NULL, 1, %s)",
+                    (tenant_id, hq, bank_rt, json.dumps({"branch": "Branch", "ref": "Reference", "amount": "Amount"})))
+        data = b"Branch,Reference,Amount\nD02,DEP-1021,1650\nD03,DEP-1022,1000\nD03,DEP-1023,500\nD05,DEP-1024,1200\n"
+        digest = store(tenant_id, data)
+        cur.execute("INSERT INTO submissions (tenant_id, branch_id, report_type_id, business_date, original_name,"
+                    " file_kind, sha256, size_bytes, channel) VALUES (%s, %s, %s, (now() AT TIME ZONE 'Asia/Dhaka')::date,"
+                    " 'bank_export.csv', 'csv', %s, %s, 'web') RETURNING id", (tenant_id, hq, bank_rt, digest, len(data)))
+        process(cur, tenant_id, cur.fetchone()["id"], notify=False)
+        cur.execute("INSERT INTO recon_defs (tenant_id, code, name, left_side, right_side, tolerance_abs)"
+                    " VALUES (%s, 'sales_vs_bank', 'Branch sales vs bank deposits', %s, %s, 1)",
+                    (tenant_id, json.dumps({"report_type": "daily_sales", "amount_field": "amount", "branch_field": None,
+                                            "label": "Branch sales"}),
+                     json.dumps({"report_type": "bank", "amount_field": "amount", "branch_field": "branch",
+                                 "label": "Bank deposits"})))
     print(f"Demo tenant created. Logins: admin@demo.local, mis@demo.local, d01@demo.local / {PASSWORD}")
 
 

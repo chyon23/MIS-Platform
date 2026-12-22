@@ -166,6 +166,9 @@ CREATE TABLE IF NOT EXISTS targets (
 -- Cross-field checks per report type, e.g. [{"type":"product","fields":["qty","price"],"equals":"amount"}]
 ALTER TABLE skus ADD COLUMN IF NOT EXISTS reorder_level numeric(14,2);  -- stock at or below this is "low"
 
+-- Which branches must send this report (NULL = every branch), e.g. only head office sends the bank export.
+ALTER TABLE report_types ADD COLUMN IF NOT EXISTS expected_branches uuid[];
+
 ALTER TABLE report_types ADD COLUMN IF NOT EXISTS rules jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 -- ---------- reports, approval, distribution ----------
@@ -204,11 +207,63 @@ CREATE TABLE IF NOT EXISTS report_recipients (
     PRIMARY KEY (tenant_id, report_type_id, email)
 );
 
+-- ---------- reconciliation (Phase 2) ----------
+-- What to compare: two report types on the same business date, keyed by branch, compared on an amount.
+-- side = {"report_type": "...", "amount_field": "...", "branch_field": null | "field holding the branch code"}
+-- (branch_field null = the branch that submitted the file; a field = one file listing many branches, e.g. a bank export)
+CREATE TABLE IF NOT EXISTS recon_defs (
+    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id     uuid NOT NULL REFERENCES tenants(id),
+    code          text NOT NULL CHECK (code ~ '^[a-z0-9_]{1,40}$'),
+    name          text NOT NULL,
+    left_side     jsonb NOT NULL,
+    right_side    jsonb NOT NULL,
+    tolerance_abs numeric(14,2) NOT NULL DEFAULT 0 CHECK (tolerance_abs >= 0),
+    tolerance_pct numeric(6,3) NOT NULL DEFAULT 0 CHECK (tolerance_pct >= 0),
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, code)
+);
+
+-- One reconciliation of one date. Re-running replaces an unsigned run's items; a signed-off run is never changed.
+CREATE TABLE IF NOT EXISTS recon_runs (
+    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id     uuid NOT NULL REFERENCES tenants(id),
+    def_id        uuid NOT NULL REFERENCES recon_defs(id),
+    business_date date NOT NULL,
+    version       integer NOT NULL,
+    status        text NOT NULL DEFAULT 'open' CHECK (status IN ('open','submitted','signed_off','superseded')),
+    summary       jsonb NOT NULL,
+    created_by    uuid NOT NULL REFERENCES users(id),
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    submitted_by  uuid REFERENCES users(id),
+    submitted_at  timestamptz,
+    signed_by     uuid REFERENCES users(id),
+    signed_at     timestamptz,
+    UNIQUE (tenant_id, def_id, business_date, version)
+);
+
+-- Matches and exceptions. Exceptions need a written explanation before the run can be signed off.
+CREATE TABLE IF NOT EXISTS recon_items (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id    uuid NOT NULL REFERENCES tenants(id),
+    run_id       uuid NOT NULL REFERENCES recon_runs(id),
+    branch_code  text NOT NULL,
+    kind         text NOT NULL CHECK (kind IN ('exact','tolerance','group','difference','left_only','right_only')),
+    left_amount  numeric(16,2),
+    right_amount numeric(16,2),
+    difference   numeric(16,2),
+    sources      jsonb NOT NULL,           -- lineage: submission ids and source rows on each side
+    note         text,
+    noted_by     uuid REFERENCES users(id),
+    noted_at     timestamptz
+);
+CREATE INDEX IF NOT EXISTS recon_items_run_idx ON recon_items (run_id);
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients','recon_defs','recon_runs','recon_items'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -273,6 +328,10 @@ GRANT SELECT, INSERT ON report_runs TO mis_app;
 -- the file, numbers and lineage of a run never change; only its workflow columns do
 GRANT UPDATE (status, decided_by, decided_at, decision_note, distributed_at, recipients) ON report_runs TO mis_app;
 GRANT SELECT, INSERT, DELETE ON report_recipients TO mis_app;
+GRANT SELECT, INSERT, UPDATE ON recon_defs TO mis_app;
+GRANT SELECT, INSERT ON recon_runs, recon_items TO mis_app;
+GRANT UPDATE (status, submitted_by, submitted_at, signed_by, signed_at) ON recon_runs TO mis_app;
+GRANT UPDATE (note, noted_by, noted_at) ON recon_items TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 GRANT SELECT, INSERT, DELETE ON login_failures TO mis_app;
 GRANT USAGE ON SEQUENCE login_failures_id_seq TO mis_app;
