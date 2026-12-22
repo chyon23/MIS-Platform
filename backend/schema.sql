@@ -304,11 +304,29 @@ CREATE TABLE IF NOT EXISTS kpi_alerts (
     UNIQUE (threshold_id, business_date, branch_code)
 );
 
+-- ---------- connectors (Phase 2): machine keys for agents such as the Tally agent ----------
+ALTER TABLE submissions DROP CONSTRAINT IF EXISTS submissions_channel_check;
+ALTER TABLE submissions ADD CONSTRAINT submissions_channel_check CHECK (channel IN ('web','email','connector'));
+
+-- A key can only send the listed report types for one branch. Only a hash of the secret is stored.
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id    uuid NOT NULL REFERENCES tenants(id),
+    name         text NOT NULL,
+    branch_id    uuid NOT NULL REFERENCES branches(id),
+    report_types text[] NOT NULL,
+    secret_hash  text NOT NULL,
+    created_by   uuid REFERENCES users(id),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    last_used_at timestamptz,
+    revoked_at   timestamptz
+);
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients','recon_defs','recon_runs','recon_items','kpis','kpi_thresholds','kpi_alerts'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients','recon_defs','recon_runs','recon_items','kpis','kpi_thresholds','kpi_alerts','api_keys'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -354,6 +372,13 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
        AND u.is_active AND u.role = 'submitter'
 $$;
 
+-- Connector login: find a key by id before the tenant is known (the secret is checked by the app).
+CREATE OR REPLACE FUNCTION api_key_lookup(p_id uuid)
+RETURNS TABLE (id uuid, tenant_id uuid, branch_id uuid, report_types text[], secret_hash text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT id, tenant_id, branch_id, report_types, secret_hash FROM api_keys WHERE id = p_id AND revoked_at IS NULL
+$$;
+
 -- App role: owns nothing, no BYPASSRLS, audit log is insert/select only.
 DO $$
 BEGIN
@@ -379,6 +404,8 @@ GRANT UPDATE (status, submitted_by, submitted_at, signed_by, signed_at) ON recon
 GRANT UPDATE (note, noted_by, noted_at) ON recon_items TO mis_app;
 GRANT SELECT, INSERT ON kpis, kpi_alerts TO mis_app;
 GRANT SELECT, INSERT, UPDATE ON kpi_thresholds TO mis_app;
+GRANT SELECT, INSERT ON api_keys TO mis_app;
+GRANT UPDATE (last_used_at, revoked_at) ON api_keys TO mis_app;
 GRANT UPDATE (notified) ON kpi_alerts TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 GRANT SELECT, INSERT, DELETE ON login_failures TO mis_app;
@@ -391,3 +418,5 @@ REVOKE ALL ON FUNCTION list_tenant_ids() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION list_tenant_ids() TO mis_app;
 REVOKE ALL ON FUNCTION intake_lookup(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION intake_lookup(text, text) TO mis_app;
+REVOKE ALL ON FUNCTION api_key_lookup(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api_key_lookup(uuid) TO mis_app;

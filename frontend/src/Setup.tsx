@@ -370,12 +370,107 @@ function NewReportType({ fresh, setFresh, run, onCreated }: {
   );
 }
 
+interface ApiKey {
+  id: string; name: string; branch_code: string; report_types: string[]; created_at: string;
+  last_used_at: string | null; revoked_at: string | null; created_by: string | null;
+}
+
+function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
+  const t = useT();
+  const [keys, setKeys] = useState<ApiKey[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [types, setTypes] = useState<ReportType[]>([]);
+  const [form, setForm] = useState({ name: "", branch_id: "", report_types: ["tally_sales", "tally_stock"] });
+  const [newKey, setNewKey] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => {
+    api<ApiKey[]>("/connector/keys").then(setKeys);
+    api<Branch[]>("/branches").then((b) => { setBranches(b); setForm((f) => ({ ...f, branch_id: f.branch_id || b[0]?.id || "" })); });
+    api<ReportType[]>("/report-types").then(setTypes);
+  }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+  const hasTally = types.some((x) => x.code === "tally_sales");
+
+  async function create(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      const body = { ...form, report_types: form.report_types.filter((c) => types.some((x) => x.code === c)) };
+      const r = await api<{ key: string }>("/connector/keys", { method: "POST", body: JSON.stringify(body) });
+      setNewKey(r.key);
+      setForm({ ...form, name: "" });
+      load();
+    } catch (err) {
+      setError(serverText(t, err instanceof Error ? err.message : String(err)));  // never retried: a retry could make an unseen key
+    }
+  }
+
+  return (
+    <section className="card">
+      <h2>{t.connectors}</h2>
+      <p className="muted">{t.connectorsHelp}</p>
+      {!hasTally && (
+        <button type="button" className="secondary"
+                onClick={async () => { if (await run("/connector/tally-setup", "POST", {}, t.tallyTypesMade)) onTypesChanged(); }}>
+          {t.makeTallyTypes}
+        </button>
+      )}
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>{t.name}</th><th>{t.branch}</th><th>{t.reportTypes}</th><th>{t.lastUsed}</th><th /></tr></thead>
+          <tbody>
+            {keys.map((k) => (
+              <tr key={k.id} className={k.revoked_at ? "inactive" : ""}>
+                <td>{k.name}</td><td>{k.branch_code}</td><td><small>{k.report_types.join(", ")}</small></td>
+                <td>{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—"}</td>
+                <td>{k.revoked_at ? <span className="muted">{t.revoked}</span>
+                  : <button type="button" className="link" onClick={() => run(`/connector/keys/${k.id}/revoke`, "POST", {}, t.saved)}>{t.revoke}</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {newKey && (
+        <p className="msg late" role="status">{t.keyOnce} <b className="mono">{newKey}</b>{" "}
+          <button type="button" className="link" onClick={() => setNewKey(null)}>{t.hide}</button></p>
+      )}
+      <form onSubmit={create}>
+        <div className="row">
+          <label>{t.name}<input required maxLength={100} placeholder="Gulshan Tally PC" value={form.name}
+                                onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+          <label>{t.branch}
+            <select value={form.branch_id} onChange={(e) => setForm({ ...form, branch_id: e.target.value })}>
+              {branches.map((b) => <option key={b.id} value={b.id}>{b.code} · {b.name}</option>)}
+            </select>
+          </label>
+        </div>
+        <fieldset className="who">
+          <legend>{t.mayUpload}</legend>
+          {types.map((x) => (
+            <label key={x.code} className="inline">
+              <input type="checkbox" checked={form.report_types.includes(x.code)}
+                     onChange={(e) => setForm({ ...form, report_types: e.target.checked
+                       ? [...form.report_types, x.code] : form.report_types.filter((c) => c !== x.code) })} />
+              {x.name}
+            </label>
+          ))}
+        </fieldset>
+        <button disabled={!form.report_types.some((c) => types.some((x) => x.code === c))}>{t.newKey}</button>
+      </form>
+      {error && <p className="msg error" role="alert">{error}</p>}
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
 export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChanged: () => void }) {
   return (
     <div className="stack">
       <ReportTypes onChanged={onReportTypesChanged} />
       <Branches />
       {me.role === "admin" && <Users me={me} />}
+      {me.role === "admin" && <Connectors onTypesChanged={onReportTypesChanged} />}
     </div>
   );
 }

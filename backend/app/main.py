@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import audit, kpi_api, mapping, masters, portal, recon_api, report_runs
+from . import audit, connector, kpi_api, mapping, masters, portal, recon_api, report_runs
 from .db import tx
 from .deps import EMAIL, Role, User, current_user, require
 from .files import ScannerUnavailable
@@ -39,6 +39,7 @@ app.include_router(masters.router)
 app.include_router(report_runs.router)
 app.include_router(recon_api.router)
 app.include_router(kpi_api.router)
+app.include_router(connector.router)
 
 # ---------- auth ----------
 

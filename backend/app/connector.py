@@ -1,0 +1,161 @@
+"""Connectors: agents (like the Tally agent on a customer's PC) send files with a branch-scoped API key.
+
+A key can only upload the report types it lists, for its one branch, and nothing else: it cannot read data.
+Uploads go through exactly the same checks, mapping, validation and audit as a branch upload.
+"""
+import datetime as dt
+import hashlib
+import hmac
+import io
+import json
+import secrets
+import uuid
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from . import audit
+from .db import tx
+from .deps import User, require
+from .files import MAX_BYTES, FileRejected
+from .parse import norm_header
+from .portal import STAFF, as_uuid, record_submission
+
+router = APIRouter(prefix="/connector")
+
+# Report types the Tally agent fills (its CSV headers are exactly these field names).
+TALLY_TYPES = {
+    "tally_sales": ("Tally sales vouchers", ["voucher_no"], [
+        {"name": "voucher_no", "label": "Voucher no", "type": "text", "required": True},
+        {"name": "party", "label": "Party", "type": "text"},
+        {"name": "amount", "label": "Amount", "type": "number", "required": True}]),
+    "tally_stock": ("Tally closing stock", ["item"], [
+        {"name": "item", "label": "Item", "type": "text", "required": True},
+        {"name": "closing_qty", "label": "Closing qty", "type": "number"},
+        {"name": "closing_value", "label": "Closing value", "type": "number"}]),
+}
+
+
+def _hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def connector_key(x_api_key: str = Header(default="")) -> dict:
+    """Key format: mis_<key id>_<secret>. Only the secret's hash is stored."""
+    try:
+        prefix, key_id, secret = x_api_key.split("_", 2)
+        key_uuid = uuid.UUID(hex=key_id)
+    except ValueError:
+        raise HTTPException(401, "Invalid API key")
+    with tx() as cur:
+        cur.execute("SELECT * FROM api_key_lookup(%s)", (str(key_uuid),))
+        key = cur.fetchone()
+    if prefix != "mis" or not key or not hmac.compare_digest(key["secret_hash"], _hash(secret)):
+        raise HTTPException(401, "Invalid API key")
+    with tx(key["tenant_id"]) as cur:
+        cur.execute("UPDATE api_keys SET last_used_at = now() WHERE id = %s", (key["id"],))
+    return key
+
+
+@router.post("/submissions", status_code=201)
+async def upload(report_type: str = Form(...), business_date: dt.date = Form(...), file: UploadFile = File(...),
+                 key: dict = Depends(connector_key)):
+    if report_type not in key["report_types"]:
+        raise HTTPException(403, "This key may not send that report type")
+    data = await file.read(MAX_BYTES + 1)
+    try:
+        with tx(key["tenant_id"]) as cur:
+            _ensure_mapping(cur, key, report_type, data)
+            result = record_submission(cur, key["tenant_id"], None, key["branch_id"], report_type, business_date,
+                                       file.filename or "connector.csv", data, "connector")
+            audit.record(cur, key["tenant_id"], None, "connector.upload", f"api_key:{key['id']}",
+                         {"report_type": report_type, "date": str(business_date), "submission": result["id"]})
+            return result
+    except FileRejected as e:
+        raise HTTPException(422, str(e))
+
+
+def _ensure_mapping(cur, key: dict, report_type: str, data: bytes) -> None:
+    """The agent's CSV header uses the field names, so the first upload can set its own format (audited)."""
+    cur.execute("SELECT id, fields FROM report_types WHERE code = %s", (report_type,))
+    rt = cur.fetchone()
+    if not rt:
+        raise FileRejected(f"Unknown report type '{report_type}'")
+    cur.execute("SELECT 1 FROM mappings WHERE branch_id = %s AND report_type_id = %s", (key["branch_id"], rt["id"]))
+    if cur.fetchone():
+        return
+    try:
+        header = io.StringIO(data.decode("utf-8-sig")).readline()
+    except UnicodeDecodeError:
+        return  # let the normal file checks give the reason
+    present = {norm_header(h) for h in header.strip().split(",")}
+    columns = {f["name"]: f["name"] for f in rt["fields"] if norm_header(f["name"]) in present}
+    if not columns:
+        return
+    cur.execute("INSERT INTO mappings (tenant_id, branch_id, report_type_id, version, sheet, header_row, columns)"
+                " VALUES (%s, %s, %s, 1, NULL, 1, %s)", (key["tenant_id"], key["branch_id"], rt["id"], json.dumps(columns)))
+    audit.record(cur, key["tenant_id"], None, "mapping.saved", f"mapping:{key['branch_id']}:{report_type}:v1",
+                 {"columns": columns, "by": f"api_key:{key['id']}"})
+
+
+# ---------- key management (admin) ----------
+
+class KeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    branch_id: str
+    report_types: list[str] = Field(min_length=1, max_length=20)
+
+
+@router.get("/keys")
+def list_keys(user: User = Depends(require("admin"))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT k.id, k.name, b.code AS branch_code, k.report_types, k.created_at, k.last_used_at,"
+                    " k.revoked_at, u.email AS created_by FROM api_keys k JOIN branches b ON b.id = k.branch_id"
+                    " LEFT JOIN users u ON u.id = k.created_by ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC")
+        return cur.fetchall()
+
+
+@router.post("/keys", status_code=201)
+def create_key(body: KeyIn, user: User = Depends(require("admin"))):
+    branch_id = as_uuid(body.branch_id, "branch")
+    secret = secrets.token_urlsafe(32)
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT 1 FROM branches WHERE id = %s", (branch_id,))
+        if not cur.fetchone():
+            raise HTTPException(422, "Unknown branch")
+        cur.execute("SELECT count(*) AS n FROM report_types WHERE code = ANY(%s)", (body.report_types,))
+        if cur.fetchone()["n"] != len(set(body.report_types)):
+            raise HTTPException(422, "Unknown report type in the list")
+        cur.execute("INSERT INTO api_keys (tenant_id, name, branch_id, report_types, secret_hash, created_by)"
+                    " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+                    (user.tenant_id, body.name, branch_id, sorted(set(body.report_types)), _hash(secret), user.id))
+        key_id = cur.fetchone()["id"]
+        audit.record(cur, user.tenant_id, user.id, "connector.key_created", f"api_key:{key_id}",
+                     {"name": body.name, "branch_id": branch_id, "report_types": body.report_types})
+    return {"id": str(key_id), "key": f"mis_{uuid.UUID(str(key_id)).hex}_{secret}"}  # shown once, never stored
+
+
+@router.post("/keys/{key_id}/revoke")
+def revoke_key(key_id: str, user: User = Depends(require("admin"))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("UPDATE api_keys SET revoked_at = now() WHERE id = %s AND revoked_at IS NULL RETURNING id",
+                    (as_uuid(key_id, "report"),))
+        if not cur.fetchone():
+            raise HTTPException(404, "Not found or already revoked")
+        audit.record(cur, user.tenant_id, user.id, "connector.key_revoked", f"api_key:{key_id}")
+    return {"id": key_id, "revoked": True}
+
+
+@router.post("/tally-setup")
+def tally_setup(user: User = Depends(require(*STAFF))):
+    """Create the report types the Tally agent fills, if they are not there yet."""
+    created = []
+    with tx(user.tenant_id, user.id) as cur:
+        for code, (name, key_fields, fields) in TALLY_TYPES.items():
+            cur.execute("INSERT INTO report_types (tenant_id, code, name, cutoff, fields, key_fields)"
+                        " VALUES (%s, %s, %s, '23:00', %s, %s) ON CONFLICT (tenant_id, code) DO NOTHING RETURNING id",
+                        (user.tenant_id, code, name, json.dumps(fields), key_fields))
+            if cur.fetchone():
+                created.append(code)
+                audit.record(cur, user.tenant_id, user.id, "report_type.created", f"report_type:{code}", {"by": "tally-setup"})
+    return {"created": created, "codes": list(TALLY_TYPES)}

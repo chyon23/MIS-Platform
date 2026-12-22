@@ -49,6 +49,7 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 - **Statistical signals (done, from Phase 3, no AI):** each branch's KPI value (sum, count, average) is compared with its own last 8 weeks, using the same weekday when there are at least 4 of them, else recent days (at least 7). Modified z-score from median and MAD, flagged beyond 3.5, so one odd day in the history does not distort it. Shown as "unusually high/low" with the usual value; a signal to check, never an automatic action.
 - **Deployment package (done, from Phase 3):** `docker-compose.prod.yml` runs the database, schema setup, API, PDF renderer, a built-in scheduler (reminders, email-in, KPI alerts, anchors, nightly encrypted backup, monthly restore test) and Caddy with automatic HTTPS. Secrets come from `python deploy/make_env.py`. See [DEPLOY.md](DEPLOY.md).
 
-### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4), driven by the first paying customer
-1. One native connector (Tally, Odoo or ERPNext)
-2. WhatsApp distribution of approved reports (after checking template approval and per-message cost)
+- **Tally connector (done):** a standard-library agent for the Tally PC ([connectors/tally](connectors/tally/README.md)) reads the day's sales vouchers and closing stock from TallyPrime's XML server and uploads them with a branch-scoped API key; an outbox keeps files through internet or power cuts. In MIS, keys are created and revoked in Setup (shown once, stored hashed, upload-only for one branch and the listed reports). Uploads go through the same checks, reports, KPIs and reconciliation as any file. Verified end to end against a stand-in Tally server; not yet against a real TallyPrime.
+
+### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4)
+1. WhatsApp distribution of approved reports (needs a Meta Business account, approved templates, per-message cost)

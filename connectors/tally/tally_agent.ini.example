@@ -1,0 +1,11 @@
+; Copy to tally_agent.ini (keep it private: it holds the API key).
+[mis]
+; The MIS address with /api at the end, e.g. https://mis.company.com/api
+url = https://mis.company.com/api
+; From MIS: Setup > Connectors > New key (shown once)
+api_key = mis_xxxxxxxx_xxxxxxxx
+
+[tally]
+url = http://localhost:9000
+; Leave empty to use the company that is open in Tally
+company =
