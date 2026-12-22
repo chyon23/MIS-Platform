@@ -714,6 +714,29 @@ function FeedKeys() {
   );
 }
 
+function Retention() {
+  const t = useT();
+  const [days, setDays] = useState(90);
+  const [purged, setPurged] = useState(0);
+  const load = useCallback(() => {
+    api<{ retention_days: number; purged: number }>("/setup/retention").then((r) => { setDays(r.retention_days); setPurged(r.purged); });
+  }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+  return (
+    <section className="card">
+      <h2>{t.retentionTitle}</h2>
+      <p className="muted">{t.retentionHelp}</p>
+      <div className="row">
+        <label>{t.retentionDays}<input type="number" min={30} max={3650} value={days} onChange={(e) => setDays(Number(e.target.value))} /></label>
+        <button type="button" onClick={() => run("/setup/retention", "PUT", { retention_days: days }, t.saved)}>{t.save}</button>
+      </div>
+      <p className="muted">{t.retentionPurged.replace("{n}", String(purged))}</p>
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
 function AiSettings() {
   const t = useT();
   const [status, setStatus] = useState<AiStatus | null>(null);
@@ -757,6 +780,7 @@ export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChang
       {me.role === "admin" && <Users key={`u${typesVersion}`} me={me} />}
       {me.role === "admin" && <Connectors key={`c${typesVersion}`} onTypesChanged={typesChanged} />}
       {me.role === "admin" && <FeedKeys key={`f${typesVersion}`} />}
+      {me.role === "admin" && <Retention />}
       {me.role === "admin" && <AiSettings />}
     </div>
   );

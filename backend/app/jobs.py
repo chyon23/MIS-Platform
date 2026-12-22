@@ -2,6 +2,7 @@
     python -m app.jobs remind          every 15 min: email branches that missed the cut-off
     python -m app.jobs anchor          daily: write each company's audit-log head to ANCHOR_FILE
     python -m app.jobs verify-anchors  any time: check the database still matches every saved anchor
+    python -m app.jobs purge-files     daily: delete raw files past the retention period (figures are kept)
     python -m app.jobs auto-reports    every 5 min: build scheduled reports that are due, ask approvers to review
     python -m app.jobs kpi-alerts      after the day's cut-offs (and again later): email new KPI threshold breaches
 shortcut: run by Windows Task Scheduler / cron; move to a job queue (procrastinate) when there are more jobs.
@@ -168,10 +169,50 @@ def auto_reports(now: dt.datetime | None = None) -> list[dict]:
     return made
 
 
+
+def purge_files(now: dt.datetime | None = None) -> list[dict]:
+    """Delete raw uploaded files past each company's retention period (default 90 days).
+
+    Only finished submissions (accepted, rejected, no fields) qualify; a file is kept while any newer submission or
+    any report file uses the same bytes. Parsed rows, reports and the audit log are not touched.
+    """
+    from .files import delete
+    now = now or dt.datetime.now(BD)
+    out = []
+    with tx() as cur:
+        cur.execute("SELECT list_tenant_ids() AS id")
+        tenant_ids = [r["id"] for r in cur.fetchall()]
+    for tenant_id in tenant_ids:
+        with tx(tenant_id) as cur:
+            cur.execute("SELECT coalesce((SELECT retention_days FROM tenant_settings), 90) AS d")
+            days = cur.fetchone()["d"]
+            cutoff = now - dt.timedelta(days=days)
+            cur.execute("""SELECT id, sha256 FROM submissions s
+                            WHERE file_purged_at IS NULL AND received_at < %(cut)s
+                              AND processing IN ('accepted', 'rejected', 'unprocessed')
+                              AND NOT EXISTS (SELECT 1 FROM submissions k WHERE k.sha256 = s.sha256 AND k.id <> s.id
+                                               AND (k.received_at >= %(cut)s OR k.processing = 'needs_mapping'))
+                              AND NOT EXISTS (SELECT 1 FROM report_runs r WHERE s.sha256 IN (r.sha256, r.pdf_sha256))
+                            FOR UPDATE""", {"cut": cutoff})
+            rows = cur.fetchall()
+            if not rows:
+                continue
+            cur.execute("UPDATE submissions SET file_purged_at = now() WHERE id = ANY(%s)", ([r["id"] for r in rows],))
+            deleted = sum(delete(tenant_id, sha) for sha in {r["sha256"] for r in rows})
+            audit.record(cur, tenant_id, None, "retention.purged", None,
+                         {"retention_days": days, "submissions": len(rows), "files_deleted": deleted,
+                          "before": cutoff.isoformat()})
+            out.append({"tenant_id": str(tenant_id), "submissions": len(rows), "files_deleted": deleted})
+    return out
+
+
 if __name__ == "__main__":
     command = sys.argv[1:]
     if command == ["remind"]:
         for item in remind():
+            print(ascii(item))
+    elif command == ["purge-files"]:
+        for item in purge_files():
             print(ascii(item))
     elif command == ["auto-reports"]:
         for item in auto_reports():

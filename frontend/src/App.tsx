@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, clearToken, getAiStatus, getToken, Me, ReportType } from "./api";
-import { Login, MfaSetup } from "./Auth";
+import { ChangePassword, Login, MfaSetup } from "./Auth";
 import { Audit } from "./Audit";
 import { Dashboard } from "./Dashboard";
 import { Ask } from "./Ask";
@@ -26,7 +26,7 @@ export default function App() {
 
   const [aiOn, setAiOn] = useState(false);
   useEffect(() => {
-    if (me && me.role !== "submitter") getAiStatus(true).then((s) => setAiOn(!!s?.server_enabled && s.mode === "aggregates"));
+    if (me && me.role !== "submitter" && !me.must_change_password) getAiStatus(true).then((s) => setAiOn(!!s?.server_enabled && s.mode === "aggregates"));
   }, [me]);
   const reloadTypes = useCallback(() => { api<ReportType[]>("/report-types").then(setReportTypes); }, []);
 
@@ -38,8 +38,9 @@ export default function App() {
     }
     try {
       // Load both before rendering pages: they pick their default report type on mount.
-      const [user, types] = await Promise.all([api<Me>("/me"), api<ReportType[]>("/report-types")]);
-      setReportTypes(types);
+      const user = await api<Me>("/me");
+      // a temporary password blocks everything else until it is changed
+      if (!user.must_change_password) setReportTypes(await api<ReportType[]>("/report-types"));
       setMe(user);
       if (user.role === "submitter") setTab("upload");
       setOffline(false);
@@ -77,6 +78,7 @@ export default function App() {
   if (offline && !me) body = <p className="card narrow msg late" role="status">{t.serverDown}</p>;
   else if (!checked) body = <p className="card narrow">{t.loading}</p>;
   else if (!me) body = <Login onDone={loadMe} />;
+  else if (me.must_change_password) body = <ChangePassword onDone={loadMe} />;
   else if (MFA_ROLES.includes(me.role) && !me.mfa) body = <MfaSetup onDone={loadMe} />;
   else if (me.role === "submitter") body = <Upload me={me} reportTypes={reportTypes} />;
   else {

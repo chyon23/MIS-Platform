@@ -10,6 +10,7 @@ from typing import Literal
 import xlsxwriter
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from . import audit
 from .db import tx
@@ -137,8 +138,8 @@ async def import_file(kind: Literal["branches", "users"], file: UploadFile = Fil
                     skipped.append(r["email"])
                     continue
                 password = secrets.token_urlsafe(9)
-                cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id) VALUES"
-                            " (%s, %s, %s, %s, %s) ON CONFLICT (email) DO NOTHING RETURNING id",
+                cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id, must_change_password)"
+                            " VALUES (%s, %s, %s, %s, %s, true) ON CONFLICT (email) DO NOTHING RETURNING id",
                             (user.tenant_id, r["email"], hash_password(password), r["role"],
                              branches[code_norm(r["branch_code"])] if r["role"] == "submitter" else None))
                 if not cur.fetchone():  # the address belongs to a user of another company
@@ -149,3 +150,28 @@ async def import_file(kind: Literal["branches", "users"], file: UploadFile = Fil
                      {"created": [c.get("code") or c["email"] for c in created], "updated": updated,
                       "skipped": skipped, "file": file.filename})
     return {"saved": True, "created": created, "updated": updated, "skipped": skipped, "issues": issues}
+
+
+# ---------- retention ----------
+
+class RetentionIn(BaseModel):
+    retention_days: int = Field(ge=30, le=3650)
+
+
+@router.get("/retention")
+def get_retention(user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT coalesce((SELECT retention_days FROM tenant_settings), 90) AS retention_days")
+        days = cur.fetchone()["retention_days"]
+        cur.execute("SELECT count(*) AS n FROM submissions WHERE file_purged_at IS NOT NULL")
+        return {"retention_days": days, "purged": cur.fetchone()["n"]}
+
+
+@router.put("/retention")
+def set_retention(body: RetentionIn, user: User = Depends(require("admin"))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("INSERT INTO tenant_settings (tenant_id, retention_days) VALUES (%s, %s) ON CONFLICT (tenant_id)"
+                    " DO UPDATE SET retention_days = EXCLUDED.retention_days, updated_at = now()",
+                    (user.tenant_id, body.retention_days))
+        audit.record(cur, user.tenant_id, user.id, "retention.set", None, body.model_dump())
+    return body

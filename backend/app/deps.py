@@ -2,7 +2,7 @@
 import re
 from typing import Literal
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from .db import tx
@@ -20,20 +20,29 @@ class User(BaseModel):
     role: Role
     branch_id: str | None = None
     mfa: bool
+    must_change_password: bool = False
 
 
-def current_user(authorization: str = Header(default="")) -> User:
+# Until a temporary password is changed, only these work: see who you are, change it, set up two-step sign-in.
+PASSWORD_CHANGE_PATHS = ("/me", "/auth/password", "/auth/totp/setup", "/auth/totp/enable")
+
+
+def current_user(request: Request, authorization: str = Header(default="")) -> User:
     claims = read_token(authorization.removeprefix("Bearer ").strip())
     if not claims:
         raise HTTPException(401, "Not signed in")
     # Role and active flag come from the database, so changes apply immediately.
     with tx(claims["tid"], claims["sub"]) as cur:
-        cur.execute("SELECT email, role, branch_id FROM users WHERE id = %s AND is_active", (claims["sub"],))
+        cur.execute("SELECT email, role, branch_id, must_change_password FROM users WHERE id = %s AND is_active",
+                    (claims["sub"],))
         row = cur.fetchone()
     if not row:
         raise HTTPException(401, "Not signed in")
+    if row["must_change_password"] and not request.url.path.endswith(PASSWORD_CHANGE_PATHS):
+        raise HTTPException(403, "Change your temporary password first")
     return User(id=claims["sub"], tenant_id=claims["tid"], email=row["email"], role=row["role"],
-                branch_id=str(row["branch_id"]) if row["branch_id"] else None, mfa=claims["mfa"])
+                branch_id=str(row["branch_id"]) if row["branch_id"] else None, mfa=claims["mfa"],
+                must_change_password=row["must_change_password"])
 
 
 def require(*roles: str):

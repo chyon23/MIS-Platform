@@ -104,3 +104,34 @@ export function MfaSetup({ onDone }: { onDone: () => void }) {
     </form>
   );
 }
+
+
+export function ChangePassword({ onDone }: { onDone: () => void }) {
+  const t = useT();
+  const [f, setF] = useState({ current: "", next: "", again: "" });
+  const [error, setError] = useState("");
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (f.next !== f.again) return setError(t.passwordsDiffer);
+    try {
+      await api("/auth/password", { method: "POST", body: JSON.stringify({ current_password: f.current, new_password: f.next }) });
+      onDone();
+    } catch (err) {
+      setError(serverText(t, err instanceof Error ? err.message : String(err)));
+    }
+  }
+  return (
+    <form className="card narrow" onSubmit={submit}>
+      <h1>{t.newPasswordTitle}</h1>
+      <p className="muted">{t.newPasswordHelp}</p>
+      <label>{t.currentPassword}<input type="password" required autoComplete="current-password" value={f.current}
+                                       onChange={(e) => setF({ ...f, current: e.target.value })} /></label>
+      <label>{t.newPassword}<input type="password" required minLength={10} autoComplete="new-password" value={f.next}
+                                   onChange={(e) => setF({ ...f, next: e.target.value })} /></label>
+      <label>{t.newPasswordAgain}<input type="password" required minLength={10} autoComplete="new-password" value={f.again}
+                                        onChange={(e) => setF({ ...f, again: e.target.value })} /></label>
+      {error && <p className="msg error" role="alert">{error}</p>}
+      <button>{t.save}</button>
+    </form>
+  );
+}

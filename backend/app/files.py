@@ -109,5 +109,20 @@ def store(tenant_id, data: bytes) -> str:
     return digest
 
 
+class FileGone(Exception):
+    """The raw file was deleted under the company's retention period."""
+
+
 def load(tenant_id, digest: str) -> bytes:
-    return (storage_root() / str(tenant_id) / digest).read_bytes()
+    path = storage_root() / str(tenant_id) / digest
+    if not path.exists():
+        raise FileGone()
+    return path.read_bytes()
+
+
+def delete(tenant_id, digest: str) -> bool:
+    path = storage_root() / str(tenant_id) / digest
+    if path.exists():
+        path.unlink()
+        return True
+    return False

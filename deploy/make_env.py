@@ -32,6 +32,8 @@ ANCHOR_FILE=/data/anchors/audit-anchors.jsonl
 BACKUP_KEY={base64.urlsafe_b64encode(os.urandom(32)).decode()}
 BACKUP_DIR=/data/backups
 BACKUP_KEEP=14
+# Second copy of each (encrypted) backup somewhere else: a mounted network share or a cloud-synced folder
+BACKUP_OFFSITE_DIR=
 # Times (Bangladesh) for daily jobs
 KPI_ALERT_TIME=21:00
 ANCHOR_TIME=23:30

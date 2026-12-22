@@ -11,12 +11,18 @@ from pydantic import BaseModel, Field
 from . import ai_api, audit, connector, feed, kpi_api, mapping, masters, onboarding, portal, recon_api, report_runs, templates
 from .db import tx
 from .deps import EMAIL, Role, User, current_user, require
-from .files import ScannerUnavailable
+from .files import FileGone, ScannerUnavailable
 from .jobs import BD
 from .notify import send_email
 from .security import hash_password, make_token, new_totp_secret, verify_password, verify_totp
 
 app = FastAPI(title="MIS Platform API")
+
+
+@app.exception_handler(FileGone)
+def file_gone(request: Request, exc: FileGone):
+    return JSONResponse({"detail": "This file was deleted under the retention period; its figures are kept."},
+                        status_code=410)
 
 
 @app.exception_handler(ScannerUnavailable)
@@ -132,6 +138,26 @@ def me(user: User = Depends(current_user)):
     return user
 
 
+class PasswordIn(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=10, max_length=200)
+
+
+@app.post("/auth/password")
+def change_password(body: PasswordIn, request: Request, user: User = Depends(current_user)):
+    if body.new_password == body.current_password:
+        raise HTTPException(422, "Choose a new password, not the current one")
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT password_hash FROM users WHERE id = %s FOR UPDATE", (user.id,))
+        if not verify_password(body.current_password, cur.fetchone()["password_hash"]):
+            raise HTTPException(403, "Current password is wrong")
+        cur.execute("UPDATE users SET password_hash = %s, must_change_password = false WHERE id = %s",
+                    (hash_password(body.new_password), user.id))
+        audit.record(cur, user.tenant_id, user.id, "auth.password_changed", f"user:{user.id}",
+                     {"was_temporary": user.must_change_password})
+    return {"changed": True}
+
+
 # ---------- users ----------
 
 class UserIn(BaseModel):
@@ -168,8 +194,8 @@ def create_user(body: UserIn, user: User = Depends(require("admin"))):
                 if not cur.fetchone():
                     raise HTTPException(422, "Unknown branch")
             scope = _scope(cur, body.role, body.branch_scope)
-            cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id, branch_scope)"
-                        " VALUES (%s, %s, %s, %s, %s, %s::uuid[]) RETURNING id",
+            cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id, branch_scope,"
+                        " must_change_password) VALUES (%s, %s, %s, %s, %s, %s::uuid[], true) RETURNING id",
                         (user.tenant_id, body.email.lower(), hash_password(body.password), body.role,
                          body.branch_id, scope))
             new_id = cur.fetchone()["id"]
@@ -236,7 +262,8 @@ def update_user(user_id: str, body: UserPatch, user: User = Depends(require("adm
             cur.execute("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = %s",
                         (user_id,))
         if body.new_password:
-            cur.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(body.new_password), user_id))
+            cur.execute("UPDATE users SET password_hash = %s, must_change_password = true WHERE id = %s",
+                        (hash_password(body.new_password), user_id))
             changes["password_reset"] = True
         audit.record(cur, user.tenant_id, user.id, "user.updated", f"user:{user_id}",
                      {k: (str(v) if k == "branch_id" and v else v) for k, v in changes.items()})

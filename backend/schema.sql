@@ -488,6 +488,20 @@ BEGIN
     END LOOP;
 END $$;
 
+-- Raw file retention: uploaded files of finished submissions are deleted after retention_days; the parsed rows,
+-- reports and audit trail stay. file_purged_at records when.
+ALTER TABLE tenant_settings ADD COLUMN IF NOT EXISTS retention_days integer NOT NULL DEFAULT 90;
+ALTER TABLE tenant_settings DROP CONSTRAINT IF EXISTS tenant_settings_retention_check;
+ALTER TABLE tenant_settings ADD CONSTRAINT tenant_settings_retention_check CHECK (retention_days BETWEEN 30 AND 3650);
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS file_purged_at timestamptz;
+
+-- A report rebuilt after an earlier version was approved or sent: which run it revises and what changed.
+ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS revises uuid REFERENCES report_runs(id);
+ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS diff jsonb;
+
+-- A password an admin gave out (new user, import, reset) must be changed at first sign-in.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false;
+
 -- App role: owns nothing, no BYPASSRLS, audit log is insert/select only.
 DO $$
 BEGIN
@@ -500,7 +514,7 @@ GRANT USAGE ON SCHEMA public TO mis_app;
 GRANT SELECT, INSERT, UPDATE ON users, branches, report_types TO mis_app;
 GRANT SELECT, INSERT ON submissions, mappings TO mis_app;
 -- the file record itself is immutable; only processing results change
-GRANT UPDATE (processing, mapping_id, issues, processed_at) ON submissions TO mis_app;
+GRANT UPDATE (processing, mapping_id, issues, processed_at, file_purged_at) ON submissions TO mis_app;
 GRANT SELECT, INSERT, DELETE ON submission_rows TO mis_app;
 GRANT SELECT, INSERT, UPDATE ON skus, targets TO mis_app;
 GRANT SELECT, INSERT ON report_runs TO mis_app;

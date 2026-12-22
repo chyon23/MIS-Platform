@@ -95,5 +95,12 @@ An admin can limit a viewer to some branches (Setup > Users). That person then s
 
 Logins: `admin@`, `mis@`, `approver@` and the branch users of each domain, password `demo-pass-123` (or `DEMO_PASSWORD`). Admins and approvers set up two-step sign-in on first login. Never run it against a real customer database.
 
-### What is left
-Everything in the roadmap through Phase 3 is built. What remains needs real customers: Phase 0 interviews and a pilot, testing with real branch files, a real TallyPrime, real SMTP/WhatsApp/Anthropic keys; Phase 4 (person-level attendance, enterprise security) only on demand.
+### Phase status
+
+| Phase | Code | Still needs |
+|---|---|---|
+| 0 Validation | Kit in `phase0/` | Interviews, real sample files, paid pilots or LOIs (founder work) |
+| 1 MVP | Done, incl. retention (default 90 days), revised reports with changes, first sign-in password change, off-site backup copy, onboarding guide (`ONBOARDING.md`), Bangla user guide (`docs/USER_GUIDE_BN.md`), DPA and privacy drafts (`docs/legal/`) | A server in Bangladesh; counsel review of the legal drafts; 3 design partners using it for 4 weeks |
+| 2 Reconciliation, KPIs, connector | Done (Tally connector, WhatsApp) | Real TallyPrime, Meta account, paying customers |
+| 3 Constrained AI, deployment | Done; dedicated server per customer is a deployment mode (DEPLOY.md) | An Anthropic API key; measuring how often AI mapping suggestions are accepted |
+| 4 HR and enterprise | Not built on purpose | Person-level attendance only after counsel signs off on Act 63/2026 duties and a customer needs it; SSO/SCIM and SOC 2/ISO only for an enterprise contract |

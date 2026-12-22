@@ -32,9 +32,10 @@ APPROVERS = ("admin", "approver")
 RUN_COLUMNS = ("r.id, rt.code AS report_type, r.template, r.business_date, r.version, r.status, r.sha256, r.pdf_sha256,"
                " r.summary,"
                " r.generated_at, coalesce(g.email, 'scheduler') AS generated_by, r.decided_at, d.email AS decided_by, r.decision_note,"
-               " r.distributed_at, r.recipients")
+               " r.distributed_at, r.recipients, r.diff, p.version AS revises_version")
 RUN_FROM = (" FROM report_runs r JOIN report_types rt ON rt.id = r.report_type_id"
-            " LEFT JOIN users g ON g.id = r.generated_by LEFT JOIN users d ON d.id = r.decided_by")
+            " LEFT JOIN users g ON g.id = r.generated_by LEFT JOIN users d ON d.id = r.decided_by"
+            " LEFT JOIN report_runs p ON p.id = r.revises")
 
 
 def _run(cur, run_id: str, lock: bool = False) -> dict:
@@ -45,6 +46,25 @@ def _run(cur, run_id: str, lock: bool = False) -> dict:
     if not run:
         raise HTTPException(404, "Not found")
     return run
+
+
+DIFF_FIELDS = {"sales_flash": ("day_status", "today", "mtd", "achievement_pct"),
+               "stock_position": ("day_status", "qty", "value", "low", "zero", "negative")}
+
+
+def diff_summary(template: str, old: dict, new: dict) -> list[dict]:
+    """What changed between two versions of a report: per branch and in total, for the figures that matter."""
+    fields = DIFF_FIELDS[template]
+    out = []
+    olds = {r["branch_code"]: r for r in old.get("rows", [])} | {"TOTAL": old.get("total", {})}
+    news = {r["branch_code"]: r for r in new.get("rows", [])} | {"TOTAL": new.get("total", {})}
+    for branch in [*sorted(set(olds) | set(news) - {"TOTAL"}), "TOTAL"]:
+        a, b = olds.get(branch, {}), news.get(branch, {})
+        for f in fields:
+            if f in a or f in b:
+                if str(a.get(f)) != str(b.get(f)):
+                    out.append({"branch": branch, "field": f, "old": a.get(f), "new": b.get(f)})
+    return out
 
 
 TEMPLATES = {  # template -> (calculate, excel, html)
@@ -90,13 +110,19 @@ def build_run(cur, tenant_id, actor_id, body: GenerateIn) -> dict:
     pdf = render_pdf(to_html(result["summary"], result["inputs"], version, now, digest))
     pdf_digest = store(tenant_id, pdf) if pdf else None
     result["summary"].pop("all_alerts", None)  # full lists live in the files; the stored summary stays small
+    cur.execute("SELECT id, summary FROM report_runs WHERE report_type_id = %s AND business_date = %s AND template = %s"
+                " AND status IN ('approved', 'distributed') ORDER BY version DESC LIMIT 1",
+                (rt_id, body.business_date, body.template))
+    earlier = cur.fetchone()
+    changes = diff_summary(body.template, earlier["summary"], result["summary"]) if earlier else None
     cur.execute("UPDATE report_runs SET status = 'superseded' WHERE report_type_id = %s AND business_date = %s"
                 " AND template = %s AND status = 'pending_approval'", (rt_id, body.business_date, body.template))
     cur.execute("INSERT INTO report_runs (tenant_id, template, report_type_id, business_date, version, sha256,"
-                " pdf_sha256, summary, inputs, generated_by, generated_at)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " pdf_sha256, summary, inputs, generated_by, generated_at, revises, diff)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 " RETURNING id", (tenant_id, body.template, rt_id, body.business_date, version, digest, pdf_digest,
-                                  json.dumps(result["summary"]), json.dumps(result["inputs"]), actor_id, now))
+                                  json.dumps(result["summary"]), json.dumps(result["inputs"]), actor_id, now,
+                                  earlier["id"] if earlier else None, json.dumps(changes) if earlier else None))
     run_id = cur.fetchone()["id"]
     audit.record(cur, tenant_id, actor_id, "report.generated", f"report_run:{run_id}",
                  {"report_type": body.report_type, "template": body.template, "date": str(body.business_date),
@@ -192,6 +218,11 @@ def distribute(run_id: str, user: User = Depends(require(*STAFF))):
         body = (f"{s['title']} for {s['business_date']}.\n"
                 f"Branches reported: {s['branches_reported']} of {s['branches_total']}.\n"
                 f"{s.get('headline', '')}\n\n")
+        if revised and run["diff"]:
+            body += "Changed since the version sent earlier:\n" + "".join(
+                f"  {c['branch']} {c['field']}: {c['old'] if c['old'] is not None else '-'} -> "
+                f"{c['new'] if c['new'] is not None else '-'}\n" for c in run["diff"][:20])
+            body += (f"  ... and {len(run['diff']) - 20} more (see the file)\n" if len(run["diff"]) > 20 else "") + "\n"
         cur.execute("SELECT text, model FROM ai_drafts WHERE run_id = %s ORDER BY created_at DESC LIMIT 1", (run["id"],))
         draft = cur.fetchone()
         if draft:

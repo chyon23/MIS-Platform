@@ -13,8 +13,11 @@ def with_db(url: str, name: str) -> str:
     return urlunsplit(urlsplit(url)._replace(path="/" + name))
 
 
-def fresh_db() -> str:
-    """Recreate mis_test, apply the schema, point the app at it. Returns the owner URL."""
+def fresh_db(forced_password_change: bool = False) -> str:
+    """Recreate mis_test, apply the schema, point the app at it. Returns the owner URL.
+
+    Most test modules create users through the admin API and sign in with that password straight away. Unless a
+    module tests the first-sign-in password change itself, a trigger in this throwaway database clears the flag."""
     reset_pool()
     owner = os.environ["OWNER_DATABASE_URL"]
     admin = psycopg2.connect(with_db(owner, "postgres"))
@@ -27,6 +30,12 @@ def fresh_db() -> str:
     from app import bootstrap
     owner_test = with_db(owner, TEST_DB)
     bootstrap.init(owner_test)
+    if not forced_password_change:
+        with psycopg2.connect(owner_test) as conn, conn.cursor() as cur:
+            cur.execute("""CREATE FUNCTION test_no_forced_change() RETURNS trigger LANGUAGE plpgsql AS $$
+                           BEGIN NEW.must_change_password := false; RETURN NEW; END $$;
+                           CREATE TRIGGER test_no_forced_change BEFORE INSERT OR UPDATE ON users
+                           FOR EACH ROW EXECUTE FUNCTION test_no_forced_change();""")
     return owner_test
 
 

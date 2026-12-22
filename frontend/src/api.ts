@@ -61,7 +61,7 @@ export const getAiStatus = (refresh = false) => {
 
 // ---- API shapes ----
 export type Role = "admin" | "mis_officer" | "approver" | "submitter" | "viewer";
-export interface Me { id: string; email: string; role: Role; branch_id: string | null; mfa: boolean }
+export interface Me { id: string; email: string; role: Role; branch_id: string | null; mfa: boolean; must_change_password: boolean }
 export interface FieldSpec {
   name: string; label?: string; type: "text" | "number" | "integer" | "date"; required?: boolean;
   min?: number; max?: number; severity?: "block" | "warn"; lookup?: "sku";

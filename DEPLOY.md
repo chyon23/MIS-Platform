@@ -51,6 +51,21 @@ Ports in use? Set `HTTP_PORT` / `HTTPS_PORT` in the shell before `up` (e.g. `HTT
 Backups live in the `backups` volume on the same machine: that protects against mistakes, not against losing
 the machine. Copy them off-site regularly (and keep the key separately).
 
+## A dedicated server or database for one customer
+
+Some customers (often garments groups or banks) want their data on its own machine or inside their own office.
+The same package does that: install one copy per customer, each with its own `.env.prod`, database, storage,
+backups and backup key. Nothing is shared with other customers.
+
+1. On the customer's machine (or a VM only for them): follow **First install** above, then create only their company.
+2. Prefer one small VM per customer. Two copies on one machine each need their own folder (Docker names the
+   project after the folder, so databases and volumes stay apart), but both want ports 80/443: that needs a shared
+   front proxy, which this package does not set up.
+3. Inside the customer's office without internet: `SITE_ADDRESS=:80` on the office network, SMTP to their mail
+   server, AI and WhatsApp left off. Branches without a stable connection can email files (email-in) or use the
+   Tally agent, which keeps files in its outbox until the server is reachable.
+4. Updates: `git pull` and `up -d --build` in each folder; the schema updates itself.
+
 ## Power BI or Excel (data feed)
 
 1. Setup > Data feed: create a key, tick the reports it may read, copy the key (shown once).

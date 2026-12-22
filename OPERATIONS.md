@@ -13,7 +13,8 @@ How to run MIS Platform safely for a design partner. Commands run from `backend/
 | KPI alerts | `python -m app.jobs kpi-alerts` | after the day's last cut-off, and again later | email new threshold breaches (each once) |
 | Audit anchor | `python -m app.jobs anchor` | daily | write each company's audit-log head outside the database |
 | Anchor check | `python -m app.jobs verify-anchors` | weekly | exit code 1 if any audit row was rewritten or removed |
-| Backup | `python -m app.backup create` | nightly | encrypted database dump + all raw files |
+| Backup | `python -m app.backup create` | nightly | encrypted database dump + all raw files; a second copy to `BACKUP_OFFSITE_DIR` if set |
+| Retention | `python -m app.jobs purge-files` | daily 03:00 | delete raw uploaded files past each company's retention period (figures, reports and audit stay) |
 | Restore test | `python -m app.backup restore-test` | monthly, and after every upgrade | proves the backup can be restored; result appended to `backups/restore-tests.jsonl` |
 
 With the production compose (DEPLOY.md) the `scheduler` container runs all of these itself; the table is for

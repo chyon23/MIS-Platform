@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -83,6 +84,13 @@ def create(db_name: str | None = None, out_dir: Path | None = None, keep: int | 
     old = sorted(out_dir.glob("mis-*.tar.enc"))[:-(keep or int(os.environ.get("BACKUP_KEEP", "14")))]
     for p in old:
         p.unlink()
+    offsite = os.environ.get("BACKUP_OFFSITE_DIR")  # e.g. a mounted network share or a cloud-synced folder
+    if offsite:
+        copy = Path(offsite) / path.name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, copy)  # already encrypted: the copy is safe on storage you do not fully control
+        if copy.stat().st_size != path.stat().st_size:
+            raise RuntimeError(f"Off-site copy is incomplete: {copy}")
     return path
 
 

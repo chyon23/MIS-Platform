@@ -30,6 +30,8 @@ interface Run {
   decided_at: string | null; decided_by: string | null; decision_note: string | null; distributed_at: string | null;
   recipients: string[] | null;
   summary: FlashSummary | StockSummary;
+  diff: { branch: string; field: string; old: string | number | null; new: string | number | null }[] | null;
+  revises_version: number | null;
 }
 
 const num = (v: string | null) => (v === null ? "—" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
@@ -313,6 +315,24 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
               {run.decision_note && <> · “{run.decision_note}”</>}
               {run.distributed_at && <> · {t.sentTo} {run.recipients?.join(", ")} · {time(run.distributed_at)}</>}
             </p>
+            {run.diff && (
+              <details className="msg late" open={run.status === "pending_approval"}>
+                <summary>{t.revisedOf.replace("{v}", String(run.revises_version))} ({run.diff.length} {t.changes})</summary>
+                {run.diff.length === 0 ? <p>{t.noChanges}</p> : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead><tr><th>{t.branch}</th><th>{t.figure}</th><th>{t.before}</th><th>{t.after}</th></tr></thead>
+                      <tbody>
+                        {run.diff.map((d, i) => (
+                          <tr key={i}><td>{d.branch}</td><td>{d.field}</td>
+                            <td className="num">{d.old ?? "—"}</td><td className="num"><b>{d.new ?? "—"}</b></td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </details>
+            )}
             {run.template === "stock_position"
               ? <StockFigures s={run.summary as StockSummary} open={open === run.id} />
               : <FlashFigures s={run.summary as FlashSummary} open={open === run.id} />}
