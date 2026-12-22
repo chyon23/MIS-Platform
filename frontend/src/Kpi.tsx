@@ -6,7 +6,10 @@ type Agg = "sum" | "count" | "avg" | "achievement";
 interface KpiValue {
   code: string; version: number; name: string; unit: string | null; agg: Agg; total: string | null;
   total_alert: "warn" | "critical" | null;
-  branches: { branch_code: string; value: string | null; status: "accepted" | "missing" | "not_accepted"; alert: "warn" | "critical" | null }[];
+  branches: {
+    branch_code: string; value: string | null; status: "accepted" | "missing" | "not_accepted"; alert: "warn" | "critical" | null;
+    anomaly: { direction: "high" | "low"; z: string; usual: string; basis: "same_weekday" | "recent_days"; points: number } | null;
+  }[];
 }
 interface Threshold {
   id: string; kpi_code: string; op: string; value: string; scope: "branch" | "total"; severity: "warn" | "critical";
@@ -164,7 +167,7 @@ export function Kpi({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) 
           <label>{t.date}<input type="date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} /></label>
           {isStaff && <button type="button" onClick={checkNow}>{t.checkAlerts}</button>}
         </div>
-        <p className="muted">{t.kpiHelp}</p>
+        <p className="muted">{t.kpiHelp} {t.signalHelp}</p>
         {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
         {alerts.length > 0 && (
           <ul className="alerts">
@@ -195,7 +198,15 @@ export function Kpi({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) 
                     <td><b>{b.branch_code}</b></td>
                     <td>{b.status === "accepted" ? fmt(b.value, k.unit)
                       : <span className="badge pending">{b.status === "missing" ? t.missing : t.notAccepted}</span>}</td>
-                    <td>{b.alert && <span className={`badge ${ALERT_TONE[b.alert]}`}>{t[`sev_${b.alert}`]}</span>}</td>
+                    <td>
+                      {b.alert && <span className={`badge ${ALERT_TONE[b.alert]}`}>{t[`sev_${b.alert}`]}</span>}
+                      {b.anomaly && (
+                        <span className="badge signal"
+                              title={`${t.usual} ${fmt(b.anomaly.usual, k.unit)} · ${t[`basis_${b.anomaly.basis}`]} (${b.anomaly.points})`}>
+                          {b.anomaly.direction === "high" ? "↑" : "↓"} {t[`signal_${b.anomaly.direction}`]}
+                        </span>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

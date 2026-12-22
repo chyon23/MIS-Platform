@@ -145,3 +145,5 @@ label.inline input { min-height: 0; }
 .kpi-grid td { padding: 0.35rem 0.4rem; }
 tr.late td:first-child { box-shadow: inset 3px 0 0 var(--late); }
 ul.alerts { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.4rem; }
+
+.badge.signal { color: #4b3aa8; background: #ecebfb; margin-left: 0.3rem; cursor: help; }

@@ -84,6 +84,67 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
     return {"branches": branches, "total": total, "status": status}
 
 
+# ---------- statistical signals (Phase 3, no AI) ----------
+# Modified z-score (Iglewicz & Hoaglin): robust to the odd outlier in the history, and easy to explain.
+Z_LIMIT = Decimal("3.5")
+HISTORY_DAYS = 56
+MIN_SAME_WEEKDAY, MIN_ANY_DAY = 4, 7
+
+
+def _median(xs: list[Decimal]) -> Decimal:
+    xs = sorted(xs)
+    mid = len(xs) // 2
+    return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2
+
+
+def anomaly(value: Decimal, history: dict[dt.date, Decimal], day: dt.date) -> dict | None:
+    """Compare a branch's value with its own past. Same weekday if there are enough of them (shops have weekly
+    rhythms), else all recent days. Returns None when normal or when there is too little history to judge."""
+    same = [v for d, v in history.items() if d.weekday() == day.weekday()]
+    basis, pool = ("same_weekday", same) if len(same) >= MIN_SAME_WEEKDAY else ("recent_days", list(history.values()))
+    if len(pool) < (MIN_SAME_WEEKDAY if basis == "same_weekday" else MIN_ANY_DAY):
+        return None
+    med = _median(pool)
+    mad = _median([abs(v - med) for v in pool])
+    if mad == 0:
+        return None  # history is flat: no spread to measure against
+    z = (Decimal("0.6745") * (value - med) / mad).quantize(Decimal("0.1"))
+    if abs(z) <= Z_LIMIT:
+        return None
+    return {"direction": "high" if z > 0 else "low", "z": str(z), "usual": format(med.normalize(), "f"),
+            "basis": basis, "points": len(pool)}
+
+
+def history(cur, kpi: dict, end: dt.date, days: int = HISTORY_DAYS) -> dict[str, dict[dt.date, Decimal]]:
+    """{branch_code: {date: value}} for accepted files in the days before `end` (sum, count and avg only)."""
+    if kpi["agg"] not in ("sum", "count", "avg"):
+        return {}
+    cur.execute("""
+        WITH latest AS (
+            SELECT DISTINCT ON (s.branch_id, s.business_date) s.id, s.branch_id, s.business_date, s.processing
+              FROM submissions s JOIN report_types rt ON rt.id = s.report_type_id
+             WHERE rt.code = %(rt)s AND s.business_date >= %(start)s AND s.business_date < %(end)s
+             ORDER BY s.branch_id, s.business_date, s.received_at DESC)
+        SELECT b.code, l.business_date AS d, count(*) AS rows,
+               sum((r.data->>%(field)s)::numeric) AS total, count(r.data->>%(field)s) AS n
+          FROM latest l JOIN branches b ON b.id = l.branch_id JOIN submission_rows r ON r.submission_id = l.id
+         WHERE l.processing = 'accepted'
+         GROUP BY b.code, l.business_date""",
+                {"rt": kpi["report_type"], "start": end - dt.timedelta(days=days), "end": end,
+                 "field": kpi["field"] or ""})
+    out: dict[str, dict] = {}
+    for r in cur.fetchall():
+        if kpi["agg"] == "count":
+            v = Decimal(r["rows"])
+        elif kpi["agg"] == "sum":
+            v = r["total"] if r["total"] is not None else None
+        else:
+            v = (r["total"] / r["n"]) if r["n"] else None
+        if v is not None:
+            out.setdefault(r["code"], {})[r["d"]] = v
+    return out
+
+
 def breaches(threshold: dict, values: dict) -> list[tuple[str, Decimal]]:
     test, limit = OPS[threshold["op"]], threshold["value"]
     if threshold["scope"] == "total":

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from . import audit
 from .db import tx
 from .deps import EMAIL, User, require
-from .kpi import breaches, check, current_kpis, kpi_values
+from .kpi import anomaly, breaches, check, current_kpis, history, kpi_values
 from .portal import STAFF, as_uuid
 
 router = APIRouter(prefix="/kpis")
@@ -127,6 +127,7 @@ def values(business_date: dt.date, user: User = Depends(require(*READERS))):
         out = []
         for k in current_kpis(cur):
             v = kpi_values(cur, k, business_date)
+            past = history(cur, k, business_date)
             crossed = {}
             for th in (t for t in thresholds if t["kpi_code"] == k["code"]):
                 for branch, _ in breaches(th, v):
@@ -136,7 +137,10 @@ def values(business_date: dt.date, user: User = Depends(require(*READERS))):
             out.append({"code": k["code"], "version": k["version"], "name": k["name"], "unit": k["unit"], "agg": k["agg"],
                         "report_type": k["report_type"], "field": k["field"], "total": _plain(v["total"]),
                         "branches": [{"branch_code": b, "value": _plain(val), "status": v["status"].get(b),
-                                      "alert": crossed.get(b)} for b, val in v["branches"].items()],
+                                      "alert": crossed.get(b),
+                                      # statistical signal: worth a look, not a conclusion
+                                      "anomaly": anomaly(val, past.get(b, {}), business_date) if val is not None else None}
+                                     for b, val in v["branches"].items()],
                         "total_alert": crossed.get("TOTAL")})
         return out
 

@@ -98,6 +98,22 @@ def seed(owner_url: str) -> None:
                         (tenant_id, ids[code], rt["daily_sales"], f"{code}_sales.{kind}", kind, digest, len(data), hhmm))
             process(cur, tenant_id, cur.fetchone()["id"], notify=False)
 
+        # Two weeks of earlier daily sales, so KPI signals have a history: D02 around today's level,
+        # D03 usually much higher than today (today shows as unusually low).
+        for days_ago in range(1, 15):
+            wobble = (days_ago * 37) % 90 - 45
+            for code, kind, data in (
+                    ("D02", "xlsx", demo_xlsx(["Item Code", "Qty", "Amount"], [["A100", 3, 450 + wobble], ["B200", 1, 1200]])),
+                    ("D03", "csv", f"Code,পরিমাণ,টাকা\nA100,5,{1100 + wobble}\nC300,9,1300\n".encode())):
+                digest = store(tenant_id, data)
+                cur.execute("INSERT INTO submissions (tenant_id, branch_id, report_type_id, business_date, original_name,"
+                            " file_kind, sha256, size_bytes, channel, received_at)"
+                            " VALUES (%s, %s, %s, (now() AT TIME ZONE 'Asia/Dhaka')::date - %s, %s, %s, %s, %s, 'web',"
+                            " now() - make_interval(days => %s)) RETURNING id",
+                            (tenant_id, ids[code], rt["daily_sales"], days_ago, f"{code}_sales.{kind}", kind, digest,
+                             len(data), days_ago))
+                process(cur, tenant_id, cur.fetchone()["id"], notify=False)
+
         # Stock: SKU master with prices and reorder levels, and closing stock for yesterday and today.
         cur.executemany("INSERT INTO skus (tenant_id, code, code_norm, name, category, unit_price, reorder_level)"
                         " VALUES (%s, %s, %s, %s, %s, %s, %s)",

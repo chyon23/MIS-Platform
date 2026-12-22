@@ -46,6 +46,7 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **KPIs and alerts (done):** versioned KPI dictionary (sum, row count, average, MTD target achievement over a report type's accepted rows), values per branch and company total, thresholds per branch or total (warning or critical) with email lists. A daily job (`python -m app.jobs kpi-alerts`) or "Check alerts now" records each breach once and emails it once. A branch without an accepted file has no value and never triggers an alert. KPI tab for every role except branch submitters.
 
+- **Statistical signals (done, from Phase 3, no AI):** each branch's KPI value (sum, count, average) is compared with its own last 8 weeks, using the same weekday when there are at least 4 of them, else recent days (at least 7). Modified z-score from median and MAD, flagged beyond 3.5, so one odd day in the history does not distort it. Shown as "unusually high/low" with the usual value; a signal to check, never an automatic action.
 - **Deployment package (done, from Phase 3):** `docker-compose.prod.yml` runs the database, schema setup, API, PDF renderer, a built-in scheduler (reminders, email-in, KPI alerts, anchors, nightly encrypted backup, monthly restore test) and Caddy with automatic HTTPS. Secrets come from `python deploy/make_env.py`. See [DEPLOY.md](DEPLOY.md).
 
 ### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4), driven by the first paying customer
