@@ -48,6 +48,18 @@ IMAP_USER=
 IMAP_PASSWORD=
 INTAKE_INBOX=
 CLAMD_HOST=
+# AI (Claude): off until AI_ENABLED=true and a key from https://platform.claude.com (Console > API keys);
+# each company's admin must also turn it on in Setup. Claude Opus 5.6 needs 30-day data retention on the account.
+AI_ENABLED=false
+ANTHROPIC_API_KEY=
+AI_MODEL=claude-opus-5-6
+AI_DAILY_LIMIT=200
+# WhatsApp Business Cloud API (Meta): leave empty to only log. The template needs a DOCUMENT header and 2 body variables.
+WHATSAPP_TOKEN=
+WHATSAPP_PHONE_NUMBER_ID=
+WHATSAPP_TEMPLATE=
+WHATSAPP_LANG=en
+WHATSAPP_API_VERSION=v23.0
 """,
 }
 for name, text in files.items():

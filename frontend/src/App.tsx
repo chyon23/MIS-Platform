@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, clearToken, getToken, Me, ReportType } from "./api";
+import { api, clearToken, getAiStatus, getToken, Me, ReportType } from "./api";
 import { Login, MfaSetup } from "./Auth";
+import { Ask } from "./Ask";
 import { Kpi } from "./Kpi";
 import { Masters } from "./Masters";
 import { Recon } from "./Recon";
@@ -16,10 +17,14 @@ export default function App() {
   const [lang, setLang] = useState<Lang>((localStorage.getItem("mis_lang") as Lang) ?? "bn");
   const [me, setMe] = useState<Me | null>(null);
   const [reportTypes, setReportTypes] = useState<ReportType[]>([]);
-  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "kpi" | "setup">("board");
+  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "kpi" | "ask" | "setup">("board");
   const [checked, setChecked] = useState(false);
   const t = STRINGS[lang];
 
+  const [aiOn, setAiOn] = useState(false);
+  useEffect(() => {
+    if (me && me.role !== "submitter") getAiStatus(true).then((s) => setAiOn(!!s?.server_enabled && s.mode === "aggregates"));
+  }, [me]);
   const reloadTypes = useCallback(() => { api<ReportType[]>("/report-types").then(setReportTypes); }, []);
 
   const loadMe = useCallback(async () => {
@@ -68,7 +73,7 @@ export default function App() {
     const canUpload = me.role === "admin" || me.role === "mis_officer";
     const canReports = canUpload || me.role === "approver";
     const tabs = [["board", t.tabBoard, true], ["upload", t.tabUpload, canUpload], ["masters", t.tabMasters, canUpload],
-                  ["kpi", t.tabKpi, true], ["reports", t.tabReports, canReports], ["recon", t.tabRecon, canReports],
+                  ["kpi", t.tabKpi, true], ["ask", t.tabAsk, aiOn], ["reports", t.tabReports, canReports], ["recon", t.tabRecon, canReports],
                   ["setup", t.tabSetup, canUpload]] as const;
     body = (
       <>
@@ -82,6 +87,7 @@ export default function App() {
           : tab === "reports" && canReports ? <Reports me={me} reportTypes={reportTypes} />
           : tab === "recon" && canReports ? <Recon me={me} reportTypes={reportTypes} />
           : tab === "kpi" ? <Kpi me={me} reportTypes={reportTypes} />
+          : tab === "ask" && aiOn ? <Ask />
           : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} />
           : <StatusBoard me={me} reportTypes={reportTypes} />}
       </>

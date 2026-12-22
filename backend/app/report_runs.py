@@ -21,6 +21,7 @@ from .deps import EMAIL, User, require
 from .files import load, store
 from .masters import XLSX
 from .notify import send_email
+from .whatsapp import PHONE, WhatsAppError, send_document
 from .portal import STAFF, as_uuid
 from .reports import RendererUnavailable, flash_html, flash_xlsx, render_pdf, sales_flash
 from .stock_report import stock_html, stock_position, stock_xlsx
@@ -177,6 +178,8 @@ def distribute(run_id: str, user: User = Depends(require(*STAFF))):
         to = [r["email"] for r in cur.fetchall()]
         if not to:
             raise HTTPException(422, "No recipients set for this report")
+        phones = [a for a in to if PHONE.match(a)]   # recipients are email addresses or WhatsApp numbers
+        emails = [a for a in to if a not in phones]
         cur.execute("SELECT 1 FROM report_runs WHERE report_type_id = %s AND business_date = %s AND template = %s"
                     " AND status = 'distributed'", (run["report_type_id"], run["business_date"], run["template"]))
         revised = cur.fetchone() is not None
@@ -184,19 +187,33 @@ def distribute(run_id: str, user: User = Depends(require(*STAFF))):
         subject = f"{'REVISED: ' if revised else ''}{run['report_name']} {run['business_date']} (v{run['version']})"
         body = (f"{s['title']} for {s['business_date']}.\n"
                 f"Branches reported: {s['branches_reported']} of {s['branches_total']}.\n"
-                f"{s.get('headline', '')}\n\n"
-                f"Approved by a second person. File SHA-256: {run['sha256']}\n")
+                f"{s.get('headline', '')}\n\n")
+        cur.execute("SELECT text, model FROM ai_drafts WHERE run_id = %s ORDER BY created_at DESC LIMIT 1", (run["id"],))
+        draft = cur.fetchone()
+        if draft:
+            label = "AI-drafted, every figure checked against the report" if draft["model"] else "Summary"
+            body += f"{label}:\n{draft['text']}\n\n"
+        body += f"Approved by a second person. File SHA-256: {run['sha256']}\n"
         base = f"{run['report_code']}_{run['business_date']}_v{run['version']}"
         files = [(f"{base}.xlsx", load(user.tenant_id, run["sha256"]), XLSX)]
         if run["pdf_sha256"]:
             files.insert(0, (f"{base}.pdf", load(user.tenant_id, run["pdf_sha256"]), "application/pdf"))
-        # Sent inside the transaction: if sending fails, the run stays "approved" and can be retried.
-        delivered = send_email(to, subject, body, files)
+        # Email first, inside the transaction: if it fails, the run stays "approved" and can be retried.
+        delivered = send_email(emails, subject, body, files) if emails else False
+        whatsapp, whatsapp_error = False, None
+        if phones:  # after email has gone, a WhatsApp failure is reported, not retried (that would resend email)
+            try:
+                whatsapp = send_document(phones, files[0][0], files[0][1], files[0][2],
+                                         [f"{subject}", s.get("headline", "")[:900]])
+            except (WhatsAppError, OSError) as e:
+                whatsapp_error = str(e)[:300]
         cur.execute("UPDATE report_runs SET status = 'distributed', distributed_at = now(), recipients = %s WHERE id = %s",
                     (to, run["id"]))
         audit.record(cur, user.tenant_id, user.id, "report.distributed", f"report_run:{run['id']}",
-                     {"to": to, "revised": revised, "delivered": delivered, "sha256": run["sha256"]})
-    return {"id": str(run["id"]), "status": "distributed", "to": to, "revised": revised, "delivered": delivered}
+                     {"to": to, "revised": revised, "delivered": delivered, "whatsapp": whatsapp,
+                      "whatsapp_error": whatsapp_error, "sha256": run["sha256"]})
+    return {"id": str(run["id"]), "status": "distributed", "to": to, "revised": revised, "delivered": delivered,
+            "whatsapp": whatsapp, "whatsapp_error": whatsapp_error}
 
 
 class RecipientsIn(BaseModel):
@@ -214,9 +231,9 @@ def get_recipients(report_type: str, user: User = Depends(require(*REVIEWERS))):
 @router.put("/recipients/{report_type}")
 def set_recipients(report_type: str, body: RecipientsIn, user: User = Depends(require("admin"))):
     emails = sorted({e.strip().lower() for e in body.emails if e.strip()})
-    bad = [e for e in emails if not EMAIL.match(e) or re.search(r"[\r\n,;]", e)]
+    bad = [e for e in emails if not PHONE.match(e) and (not EMAIL.match(e) or re.search(r"[\r\n,;]", e))]
     if bad:
-        raise HTTPException(422, f"Invalid email: {', '.join(bad)}")
+        raise HTTPException(422, f"Not an email or a WhatsApp number like +8801712345678: {', '.join(bad)}")
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("SELECT id FROM report_types WHERE code = %s", (report_type,))
         rt = cur.fetchone()

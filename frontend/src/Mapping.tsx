@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, FieldSpec, Issue, Processing } from "./api";
+import { api, FieldSpec, getAiStatus, Issue, Processing } from "./api";
 import { issueText, serverText, useT } from "./i18n";
 
 interface Preview {
@@ -16,6 +16,25 @@ export function Mapping({ submissionId, onClose }: { submissionId: string; onClo
   const [p, setP] = useState<Preview | null>(null);
   const [columns, setColumns] = useState<Record<string, string>>({});
   const [message, setMessage] = useState<{ kind: string; text: string } | null>(null);
+  const [aiOn, setAiOn] = useState(false);
+  const [hints, setHints] = useState<Record<string, string>>({});
+  useEffect(() => { getAiStatus().then((s) => setAiOn(!!s?.server_enabled && s.mode === "aggregates")); }, []);
+
+  async function suggest() {
+    if (!p) return;
+    setMessage(null);
+    try {
+      const r = await api<{ suggestions: Record<string, { column: string; confidence: string }> }>("/ai/mapping-suggest", {
+        method: "POST", body: JSON.stringify({ submission_id: submissionId, sheet: p.sheet, header_row: p.header_row }) });
+      const filled = { ...columns };
+      for (const [field, s] of Object.entries(r.suggestions)) if (!filled[field]) filled[field] = s.column;  // never overwrite a choice
+      setColumns(filled);
+      setHints(Object.fromEntries(Object.entries(r.suggestions).map(([f, s]) => [f, s.confidence])));
+      setMessage({ kind: "late", text: t.aiHintNote });
+    } catch (e) {
+      setMessage({ kind: "error", text: serverText(t, e instanceof Error ? e.message : String(e)) });
+    }
+  }
 
   useEffect(() => {
     const q = new URLSearchParams();
@@ -86,6 +105,7 @@ export function Mapping({ submissionId, onClose }: { submissionId: string; onClo
               <tr key={f.name}>
                 <td>
                   <b>{f.label ?? f.name}</b> <small className="muted">{f.name}{f.required ? ` · ${t.required}` : ""}</small>
+                  {hints[f.name] && <span className={`badge ${hints[f.name] === "high" ? "on_time" : "late"}`}>AI · {t[`conf_${hints[f.name]}` as "conf_high"]}</span>}
                 </td>
                 <td>
                   <select aria-label={f.label ?? f.name} value={columns[f.name] ?? ""}
@@ -99,7 +119,10 @@ export function Mapping({ submissionId, onClose }: { submissionId: string; onClo
           </tbody>
         </table>
         {message && <p className={`msg ${message.kind}`} role="status">{message.text}</p>}
-        <button type="button" onClick={save} disabled={missingRequired}>{t.saveMapping}</button>
+        <div className="row actions">
+          <button type="button" onClick={save} disabled={missingRequired}>{t.saveMapping}</button>
+          {aiOn && <button type="button" className="secondary" onClick={suggest}>{t.aiSuggest}</button>}
+        </div>
       </section>
 
       <section className="card">

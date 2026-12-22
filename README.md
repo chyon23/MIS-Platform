@@ -53,5 +53,14 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **Small improvements:** reconciliation Excel export (who prepared, submitted and signed off; every item with its explanation and source rows), "send a test email to me" for admins to check SMTP, a QR code for two-step sign-in setup, and every page remembers the last chosen report.
 
-### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4)
-1. WhatsApp distribution of approved reports (needs a Meta Business account, approved templates, per-message cost)
+- **WhatsApp distribution (done):** approved reports go to WhatsApp numbers in the recipient list through Meta's Cloud API (PDF as a document with an approved template). Dry-run until configured (DEPLOY.md).
+
+## Phase 3: constrained AI (done)
+
+Claude (Anthropic SDK, `claude-opus-5-6`), off until the server enables it and a company's admin turns it on. Only column names, KPI names and computed totals are sent, never rows; every call audited and capped per day.
+- **Mapping suggestions** on the format screen (fills only empty choices; a person saves).
+- **Report summary drafts** in Bangla or English; every number must appear in the report's figures (dates checked whole), else standard text is used. Included in the report email, labelled.
+- **Ask tab:** a question in Bangla or English becomes "KPI, branch, date"; the figure is computed by code and labelled Verified with its source.
+
+### What is left
+Everything in the roadmap through Phase 3 is built. What remains needs real customers: Phase 0 interviews and a pilot, testing with real branch files, a real TallyPrime, real SMTP/WhatsApp/Anthropic keys; Phase 4 (HR/attendance, enterprise security) only on demand.

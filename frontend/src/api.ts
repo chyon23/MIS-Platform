@@ -51,6 +51,14 @@ export const preferredType = (types: { code: string }[]) =>
   types.find((t) => t.code === localStorage.getItem(RT_KEY))?.code ?? types[0]?.code ?? "";
 export const rememberType = (code: string) => localStorage.setItem(RT_KEY, code);
 
+// AI availability (server switch and the company's setting), fetched once per page load.
+export interface AiStatus { server_enabled: boolean; mode: "off" | "aggregates"; model: string }
+let aiStatus: Promise<AiStatus | null> | null = null;
+export const getAiStatus = (refresh = false) => {
+  if (!aiStatus || refresh) aiStatus = api<AiStatus>("/ai/status").catch(() => null);
+  return aiStatus;
+};
+
 // ---- API shapes ----
 export type Role = "admin" | "mis_officer" | "approver" | "submitter" | "viewer";
 export interface Me { id: string; email: string; role: Role; branch_id: string | null; mfa: boolean }

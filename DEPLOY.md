@@ -51,6 +51,31 @@ Ports in use? Set `HTTP_PORT` / `HTTPS_PORT` in the shell before `up` (e.g. `HTT
 Backups live in the `backups` volume on the same machine: that protects against mistakes, not against losing
 the machine. Copy them off-site regularly (and keep the key separately).
 
+## Turning on AI (Claude)
+
+1. Get an API key: Claude Console (https://platform.claude.com) > API keys. On a server always use a key
+   (on your own PC, `ant auth login` also works for trying it out).
+2. In `.env.prod`: `AI_ENABLED=true` and `ANTHROPIC_API_KEY=...`, then `docker compose -f docker-compose.prod.yml up -d`.
+3. Each company's admin turns it on in Setup > AI features ("On: column names, KPI names and totals only").
+- Model: `claude-opus-5-6` (set `AI_MODEL` to change). It needs 30-day data retention on the Anthropic account;
+  for a zero-data-retention account use `claude-opus-5-5`.
+- What is sent: column headers, field and KPI names, branch codes/names and computed totals. Never file rows,
+  people's names or IDs. Every call is in the audit log with its token count; `AI_DAILY_LIMIT` caps calls per company per day.
+- What AI does: suggests column mappings (a person saves them), drafts report summaries (every number is checked
+  against the report; a draft with an unknown number is replaced by standard text), and turns a question into
+  "which KPI, branch and date" (the figure itself is computed from accepted files).
+
+## Turning on WhatsApp
+
+1. Meta Business account > WhatsApp Business Platform: get the phone number ID and a permanent access token.
+2. Create a message template and get it approved: header type **Document**, body with two variables, for example
+   `{{1}} is ready. {{2}}` (1 = report name and date, 2 = the one-line headline). Note its name and language.
+3. In `.env.prod`: `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_TEMPLATE`, `WHATSAPP_LANG`
+   (check `WHATSAPP_API_VERSION` against Meta's current Graph API version). Restart.
+4. Add numbers in international form (`+8801712345678`) to a report's recipient list, next to emails.
+- Meta charges per template message; check their price for Bangladesh first. Until configured, sending only logs.
+- If email goes but WhatsApp fails, the report is still marked sent and the error is shown and audited (no double email).
+
 ## Notes
 
 - Requirements: 2 CPU, 4 GB RAM, 20 GB disk is enough for a pilot (Estimate). Add about 2 GB RAM for ClamAV.

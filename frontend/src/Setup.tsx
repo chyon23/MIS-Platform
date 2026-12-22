@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { api, Branch, FieldSpec, Me, ReportType, Role } from "./api";
+import { AiStatus, api, Branch, FieldSpec, getAiStatus, Me, ReportType, Role } from "./api";
 import { serverText, useT } from "./i18n";
 
 type Msg = { kind: string; text: string } | null;
@@ -475,6 +475,36 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
   );
 }
 
+function AiSettings() {
+  const t = useT();
+  const [status, setStatus] = useState<AiStatus | null>(null);
+  const load = useCallback(() => { getAiStatus(true).then(setStatus); }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+  if (!status) return null;
+  return (
+    <section className="card">
+      <h2>{t.aiTitle}</h2>
+      <p className="muted">{t.aiHelp}</p>
+      {!status.server_enabled ? <p className="msg late">{t.aiServerOff}</p> : (
+        <div className="row">
+          <label className="inline">
+            <input type="radio" checked={status.mode === "off"} onChange={() => run("/ai/settings", "PUT", { ai_mode: "off" }, t.saved)} />
+            {t.aiOff}
+          </label>
+          <label className="inline">
+            <input type="radio" checked={status.mode === "aggregates"}
+                   onChange={() => run("/ai/settings", "PUT", { ai_mode: "aggregates" }, t.saved)} />
+            {t.aiAggregates}
+          </label>
+          <small className="muted">{t.model}: {status.model}</small>
+        </div>
+      )}
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
 export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChanged: () => void }) {
   return (
     <div className="stack">
@@ -482,6 +512,7 @@ export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChang
       <Branches />
       {me.role === "admin" && <Users me={me} />}
       {me.role === "admin" && <Connectors onTypesChanged={onReportTypesChanged} />}
+      {me.role === "admin" && <AiSettings />}
     </div>
   );
 }

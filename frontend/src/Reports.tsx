@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, download, Me, preferredType, ReportType, rememberType } from "./api";
+import { api, download, getAiStatus, Me, preferredType, ReportType, rememberType } from "./api";
 import { serverText, time, today, useT } from "./i18n";
 
 type RunStatus = "pending_approval" | "approved" | "rejected" | "superseded" | "distributed";
@@ -133,6 +133,36 @@ function StockFigures({ s, open }: { s: StockSummary; open: boolean }) {
   );
 }
 
+function AiSummary({ runId, canDraft }: { runId: string; canDraft: boolean }) {
+  const t = useT();
+  const [draft, setDraft] = useState<{ text: string; model: string | null } | null>(null);
+  const [aiOn, setAiOn] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    api<{ text: string; model: string | null } | null>(`/ai/reports/${runId}/summary`).then(setDraft).catch(() => setDraft(null));
+    getAiStatus().then((s) => setAiOn(!!s?.server_enabled && s.mode === "aggregates"));
+  }, [runId]);
+  async function make() {
+    setMsg("");
+    try {
+      const r = await api<{ text: string; source: "ai" | "template" }>(`/ai/reports/${runId}/summary`, {
+        method: "POST", body: JSON.stringify({ lang: t.lang }) });
+      setDraft({ text: r.text, model: r.source === "ai" ? "ai" : null });
+      if (r.source === "template") setMsg(t.aiRejected);
+    } catch (e) {
+      setMsg(serverText(t, e instanceof Error ? e.message : String(e)));
+    }
+  }
+  if (!draft && !(aiOn && canDraft)) return null;
+  return (
+    <div className="ai-summary">
+      {draft && <p>{draft.text} <span className={`badge ${draft.model ? "signal" : "pending"}`}>{draft.model ? t.aiDrafted : t.templateText}</span></p>}
+      {msg && <p className="msg late">{msg}</p>}
+      {aiOn && canDraft && <button type="button" className="link" onClick={make}>{draft ? t.aiRedo : t.aiDraft}</button>}
+    </div>
+  );
+}
+
 export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
   const [reportType, setReportType] = useState(preferredType(reportTypes));
@@ -244,6 +274,7 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
               ? <StockFigures s={run.summary as StockSummary} open={open === run.id} />
               : <FlashFigures s={run.summary as FlashSummary} open={open === run.id} />}
 
+            <AiSummary runId={run.id} canDraft={isStaff && run.status !== "distributed" && run.status !== "superseded"} />
             <div className="row actions">
               <button type="button" className="secondary"
                       onClick={() => download(`/reports/runs/${run.id}/file`, `report_v${run.version}.xlsx`)}>

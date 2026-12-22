@@ -322,11 +322,32 @@ CREATE TABLE IF NOT EXISTS api_keys (
     revoked_at   timestamptz
 );
 
+-- ---------- AI (Phase 3) ----------
+-- Per-company AI switch. 'off' (default): nothing is ever sent to an AI service.
+-- 'aggregates': only column names, KPI names and computed totals may be sent; never rows, names of people or IDs.
+CREATE TABLE IF NOT EXISTS tenant_settings (
+    tenant_id  uuid PRIMARY KEY REFERENCES tenants(id),
+    ai_mode    text NOT NULL DEFAULT 'off' CHECK (ai_mode IN ('off','aggregates')),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- AI-drafted report summaries. Kept apart from the approved report file, so approval still covers the exact file.
+CREATE TABLE IF NOT EXISTS ai_drafts (
+    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    run_id     uuid NOT NULL REFERENCES report_runs(id),
+    text       text NOT NULL,
+    verified   boolean NOT NULL,          -- every number in the text was found in the report's figures
+    model      text,
+    created_by uuid REFERENCES users(id),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients','recon_defs','recon_runs','recon_items','kpis','kpi_thresholds','kpi_alerts','api_keys'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients','recon_defs','recon_runs','recon_items','kpis','kpi_thresholds','kpi_alerts','api_keys','tenant_settings','ai_drafts'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -406,6 +427,8 @@ GRANT SELECT, INSERT ON kpis, kpi_alerts TO mis_app;
 GRANT SELECT, INSERT, UPDATE ON kpi_thresholds TO mis_app;
 GRANT SELECT, INSERT ON api_keys TO mis_app;
 GRANT UPDATE (last_used_at, revoked_at) ON api_keys TO mis_app;
+GRANT SELECT, INSERT, UPDATE ON tenant_settings TO mis_app;
+GRANT SELECT, INSERT ON ai_drafts TO mis_app;
 GRANT UPDATE (notified) ON kpi_alerts TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 GRANT SELECT, INSERT, DELETE ON login_failures TO mis_app;
