@@ -156,6 +156,16 @@ def seed(owner_url: str) -> None:
                                             "label": "Branch sales"}),
                      json.dumps({"report_type": "bank", "amount_field": "amount", "branch_field": "branch",
                                  "label": "Bank deposits"})))
+
+        # KPIs with two thresholds: a per-branch floor on daily sales, and a company-wide target check.
+        for code, name, field, agg, unit in (("daily_sales", "Daily sales", "amount", "sum", "Tk"),
+                                             ("avg_line", "Average line value", "amount", "avg", "Tk"),
+                                             ("target_ach", "MTD target achievement", "amount", "achievement", "%")):
+            cur.execute("INSERT INTO kpis (tenant_id, code, version, name, report_type, field, agg, unit)"
+                        " VALUES (%s, %s, 1, %s, 'daily_sales', %s, %s, %s)", (tenant_id, code, name, field, agg, unit))
+        cur.execute("INSERT INTO kpi_thresholds (tenant_id, kpi_code, op, value, scope, severity, notify) VALUES"
+                    " (%s, 'daily_sales', '<', 1600, 'branch', 'warn', '{ops@demo.local}'),"
+                    " (%s, 'target_ach', '<', 50, 'total', 'critical', '{ceo@demo.local}')", (tenant_id, tenant_id))
     print(f"Demo tenant created. Logins: admin@demo.local, mis@demo.local, d01@demo.local / {PASSWORD}")
 
 

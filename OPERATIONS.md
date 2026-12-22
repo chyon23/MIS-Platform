@@ -9,6 +9,7 @@ How to run MIS Platform safely for a design partner. Commands run from `backend/
 |---|---|---|---|
 | Reminders | `python -m app.jobs remind` | every 15 min | email branches that missed the cut-off (once per day) |
 | Email-in | `python -m app.email_in poll` | every 5 min, if IMAP is set | pick up files sent by email |
+| KPI alerts | `python -m app.jobs kpi-alerts` | after the day's last cut-off, and again later | email new threshold breaches (each once) |
 | Audit anchor | `python -m app.jobs anchor` | daily | write each company's audit-log head outside the database |
 | Anchor check | `python -m app.jobs verify-anchors` | weekly | exit code 1 if any audit row was rewritten or removed |
 | Backup | `python -m app.backup create` | nightly | encrypted database dump + all raw files |

@@ -138,3 +138,10 @@ fieldset.who { border: 1px solid var(--line); border-radius: 8px; padding: 0.5re
 fieldset.who legend { font-weight: 700; padding: 0 0.3rem; }
 label.inline { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; font-weight: 400; }
 label.inline input { min-height: 0; }
+
+.kpi-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.kpi-grid h2 { margin-bottom: 0.25rem; }
+.kpi-grid .big { margin: 0 0 0.5rem; font-size: 1.6rem; }
+.kpi-grid td { padding: 0.35rem 0.4rem; }
+tr.late td:first-child { box-shadow: inset 3px 0 0 var(--late); }
+ul.alerts { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.4rem; }

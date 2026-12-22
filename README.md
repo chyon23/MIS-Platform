@@ -44,7 +44,8 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 - **Reconciliation (done):** compare two report types per branch for a date (for example branch sales vs one bank-deposit export from head office). Rule-based matching: exact, within tolerance (Tk and/or %), several records summing to one total; differences and one-sided items become exceptions with links to the source rows. Every exception needs a written explanation; the run is submitted and signed off (or returned with a reason) by a second person; signed-off runs never change. Nothing is written back to any source. Reconciliation tab in the UI.
 - **Expected branches per report type:** choose which branches must send each report (e.g. only head office sends the bank export); boards, reminders and reports follow it.
 
-### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4)
-1. KPI dictionary and threshold alerts
-2. One native connector, chosen by a paying customer (Tally, Odoo or ERPNext)
-3. WhatsApp distribution of approved reports (after checking template approval and per-message cost)
+- **KPIs and alerts (done):** versioned KPI dictionary (sum, row count, average, MTD target achievement over a report type's accepted rows), values per branch and company total, thresholds per branch or total (warning or critical) with email lists. A daily job (`python -m app.jobs kpi-alerts`) or "Check alerts now" records each breach once and emails it once. A branch without an accepted file has no value and never triggers an alert. KPI tab for every role except branch submitters.
+
+### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4), driven by the first paying customer
+1. One native connector (Tally, Odoo or ERPNext)
+2. WhatsApp distribution of approved reports (after checking template approval and per-message cost)

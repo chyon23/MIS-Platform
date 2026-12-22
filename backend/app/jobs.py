@@ -2,6 +2,7 @@
     python -m app.jobs remind          every 15 min: email branches that missed the cut-off
     python -m app.jobs anchor          daily: write each company's audit-log head to ANCHOR_FILE
     python -m app.jobs verify-anchors  any time: check the database still matches every saved anchor
+    python -m app.jobs kpi-alerts      after the day's cut-offs (and again later): email new KPI threshold breaches
 shortcut: run by Windows Task Scheduler / cron; move to a job queue (procrastinate) when there are more jobs.
 """
 import datetime as dt
@@ -99,10 +100,25 @@ def verify_anchors() -> list[dict]:
     return problems
 
 
+def kpi_alerts(business_date: dt.date | None = None) -> list[dict]:
+    from .kpi import check
+    out = []
+    for tenant_id in _tenant_ids():
+        with tx(tenant_id) as cur:
+            cur.execute("SELECT (now() AT TIME ZONE 'Asia/Dhaka')::date AS d")
+            day = business_date or cur.fetchone()["d"]
+            out += [{"tenant_id": str(tenant_id), **{k: str(v) for k, v in a.items() if k != "id"}}
+                    for a in check(cur, tenant_id, day)]
+    return out
+
+
 if __name__ == "__main__":
     command = sys.argv[1:]
     if command == ["remind"]:
         for item in remind():
+            print(ascii(item))
+    elif command == ["kpi-alerts"]:
+        for item in kpi_alerts():
             print(ascii(item))
     elif command == ["anchor"]:
         print(f"{len(anchor())} anchors written to {anchor_file()}")

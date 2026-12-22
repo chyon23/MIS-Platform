@@ -259,11 +259,56 @@ CREATE TABLE IF NOT EXISTS recon_items (
 );
 CREATE INDEX IF NOT EXISTS recon_items_run_idx ON recon_items (run_id);
 
+-- ---------- KPIs and threshold alerts (Phase 2) ----------
+-- KPI dictionary. A definition is never edited: a change is a new version, so old alerts keep their meaning.
+CREATE TABLE IF NOT EXISTS kpis (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id   uuid NOT NULL REFERENCES tenants(id),
+    code        text NOT NULL CHECK (code ~ '^[a-z0-9_]{1,40}$'),
+    version     integer NOT NULL,
+    name        text NOT NULL,
+    description text,
+    report_type text NOT NULL,             -- report type code
+    field       text,                      -- NULL for count
+    agg         text NOT NULL CHECK (agg IN ('sum','count','avg','achievement')),
+    unit        text,
+    created_by  uuid REFERENCES users(id),
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, code, version)
+);
+
+CREATE TABLE IF NOT EXISTS kpi_thresholds (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id   uuid NOT NULL REFERENCES tenants(id),
+    kpi_code    text NOT NULL,
+    op          text NOT NULL CHECK (op IN ('<','<=','>','>=')),
+    value       numeric(18,4) NOT NULL,
+    scope       text NOT NULL CHECK (scope IN ('branch','total')),
+    severity    text NOT NULL DEFAULT 'warn' CHECK (severity IN ('warn','critical')),
+    notify      text[] NOT NULL DEFAULT '{}',
+    active      boolean NOT NULL DEFAULT true,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- One alert per threshold, date and branch: checking again never repeats an email.
+CREATE TABLE IF NOT EXISTS kpi_alerts (
+    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id     uuid NOT NULL REFERENCES tenants(id),
+    threshold_id  uuid NOT NULL REFERENCES kpi_thresholds(id),
+    kpi_id        uuid NOT NULL REFERENCES kpis(id),
+    business_date date NOT NULL,
+    branch_code   text NOT NULL,            -- 'TOTAL' for company-wide thresholds
+    value         numeric(18,4) NOT NULL,
+    notified      boolean NOT NULL DEFAULT false,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (threshold_id, business_date, branch_code)
+);
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients','recon_defs','recon_runs','recon_items'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients','recon_defs','recon_runs','recon_items','kpis','kpi_thresholds','kpi_alerts'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -332,6 +377,9 @@ GRANT SELECT, INSERT, UPDATE ON recon_defs TO mis_app;
 GRANT SELECT, INSERT ON recon_runs, recon_items TO mis_app;
 GRANT UPDATE (status, submitted_by, submitted_at, signed_by, signed_at) ON recon_runs TO mis_app;
 GRANT UPDATE (note, noted_by, noted_at) ON recon_items TO mis_app;
+GRANT SELECT, INSERT ON kpis, kpi_alerts TO mis_app;
+GRANT SELECT, INSERT, UPDATE ON kpi_thresholds TO mis_app;
+GRANT UPDATE (notified) ON kpi_alerts TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 GRANT SELECT, INSERT, DELETE ON login_failures TO mis_app;
 GRANT USAGE ON SEQUENCE login_failures_id_seq TO mis_app;
