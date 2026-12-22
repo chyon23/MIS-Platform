@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { AiStatus, api, Branch, FieldSpec, getAiStatus, Me, ReportType, Role } from "./api";
-import { serverText, useT } from "./i18n";
+import { AiStatus, api, Branch, download, FieldSpec, getAiStatus, Issue, Me, ReportType, Role } from "./api";
+import { issueText, serverText, useT } from "./i18n";
 
 type Msg = { kind: string; text: string } | null;
 interface BranchRow extends Branch { intake_token?: string; intake_address?: string }
@@ -505,6 +505,105 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
   );
 }
 
+interface Step { key: string; have: number; need: number; done: boolean }
+const STEP_TAB: Record<string, string> = { branches: "tabSetup", report_types: "tabSetup", senders: "tabSetup", formats: "tabUpload",
+  first_file: "tabUpload", approver: "tabSetup", recipients: "tabReports", schedule: "tabReports" };
+
+function GettingStarted({ version }: { version: number }) {
+  const t = useT();
+  const [steps, setSteps] = useState<Step[]>([]);
+  useEffect(() => { api<Step[]>("/setup/progress").then(setSteps); }, [version]);
+  const done = steps.filter((s) => s.done).length;
+  if (!steps.length) return null;
+  return (
+    <section className="card">
+      <details open={done < steps.length}>
+        <summary><h2 className="inline">{t.startTitle} <small className="muted">({done}/{steps.length})</small></h2></summary>
+        <ol className="checklist">
+          {steps.map((s) => (
+            <li key={s.key} className={s.done ? "done" : ""}>
+              <span aria-hidden="true">{s.done ? "✓" : "○"}</span>{" "}
+              <b>{t[`step_${s.key}` as keyof typeof t] as string}</b>{" "}
+              {s.key === "formats" && <small className="muted">({s.have}/{s.need})</small>}
+              <br /><small className="muted">{t[`stepHelp_${s.key}` as keyof typeof t] as string} · {t[STEP_TAB[s.key] as keyof typeof t] as string}</small>
+            </li>
+          ))}
+        </ol>
+      </details>
+    </section>
+  );
+}
+
+interface ImportResult {
+  saved: boolean; issues: Issue[]; created?: { code?: string; email?: string; role?: string; password?: string }[];
+  updated?: number; skipped?: string[];
+}
+
+function BulkImport({ me, onDone }: { me: Me; onDone: () => void }) {
+  const t = useT();
+  const [kind, setKind] = useState<"branches" | "users">("branches");
+  const [file, setFile] = useState<File | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const [error, setError] = useState("");
+  async function send(e: FormEvent) {
+    e.preventDefault();
+    if (!file) return;
+    setError("");
+    setResult(null);
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await api<ImportResult>(`/setup/${kind}/import`, { method: "POST", body: fd });
+      setResult(r);
+      if (r.saved) onDone();
+    } catch (err) {
+      setError(serverText(t, err instanceof Error ? err.message : String(err)));
+    }
+  }
+  function savePasswords() {
+    const lines = ["email,role,password", ...(result?.created ?? []).map((u) => `${u.email},${u.role},${u.password}`)];
+    const a = Object.assign(document.createElement("a"), {
+      href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })), download: "new_users.csv" });
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+  const users = result?.created?.filter((c) => c.password) ?? [];
+  return (
+    <section className="card">
+      <h2>{t.importTitle}</h2>
+      <p className="muted">{t.importHelp}</p>
+      <form className="row" onSubmit={send}>
+        <label>{t.importWhat}
+          <select value={kind} onChange={(e) => { setKind(e.target.value as "branches" | "users"); setResult(null); }}>
+            <option value="branches">{t.branches}</option>
+            {me.role === "admin" && <option value="users">{t.users}</option>}
+          </select>
+        </label>
+        <label>{t.file}<input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>
+        <button disabled={!file}>{t.upload}</button>
+        <button type="button" className="secondary" onClick={() => download(`/setup/${kind}/template`, `${kind}_template.xlsx`)}>
+          {t.template}
+        </button>
+      </form>
+      {error && <p className="msg error" role="alert">{error}</p>}
+      {result && !result.saved && <p className="msg error" role="alert">{t.importNothing}</p>}
+      {result?.saved && (
+        <p className="msg ok" role="status">
+          {t.importDone.replace("{created}", String(result.created?.length ?? 0)).replace("{updated}", String(result.updated ?? 0))}
+          {result.skipped?.length ? ` ${t.importSkipped} ${result.skipped.join(", ")}` : ""}
+        </p>
+      )}
+      {result && result.issues.length > 0 && <ul className="issues">{result.issues.map((i, n) => <li key={n}>{issueText(t, i)}</li>)}</ul>}
+      {users.length > 0 && (
+        <div className="msg late">
+          <p>{t.importPasswords}</p>
+          <button type="button" onClick={savePasswords}>{t.savePasswords}</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 interface Template { key: "production" | "headcount"; name: string; report_type: string; kpis: string[] }
 
 function Templates({ onTypesChanged }: { onTypesChanged: () => void }) {
@@ -650,10 +749,12 @@ export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChang
   const typesChanged = () => { setTypesVersion((v) => v + 1); onReportTypesChanged(); };
   return (
     <div className="stack">
+      <GettingStarted version={typesVersion} />
+      <BulkImport me={me} onDone={() => setTypesVersion((v) => v + 1)} />
       <Templates onTypesChanged={typesChanged} />
       <ReportTypes key={`rt${typesVersion}`} onChanged={onReportTypesChanged} />
-      <Branches />
-      {me.role === "admin" && <Users me={me} />}
+      <Branches key={`b${typesVersion}`} />
+      {me.role === "admin" && <Users key={`u${typesVersion}`} me={me} />}
       {me.role === "admin" && <Connectors key={`c${typesVersion}`} onTypesChanged={typesChanged} />}
       {me.role === "admin" && <FeedKeys key={`f${typesVersion}`} />}
       {me.role === "admin" && <AiSettings />}

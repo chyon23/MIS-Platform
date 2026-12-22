@@ -191,3 +191,8 @@ main small, main code, main p { overflow-wrap: anywhere; }
 }
 select, input { max-width: 100%; }
 label { min-width: 0; }
+ol.checklist { list-style: none; padding: 0; margin: 0.5rem 0 0; display: grid; gap: 0.5rem; }
+ol.checklist li.done b { color: var(--on_time); }
+ol.checklist li span { display: inline-block; width: 1.2rem; font-weight: 700; }
+h2.inline { display: inline; }
+summary { cursor: pointer; }
