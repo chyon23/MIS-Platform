@@ -1,3 +1,6 @@
 samples/
 phase0/notes/
 phase0/pilot_*.csv
+.env
+.venv/
+__pycache__/
