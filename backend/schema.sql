@@ -215,11 +215,24 @@ BEGIN
     END LOOP;
 END $$;
 
+-- Last TOTP time step used per user: a code can be used once (no replay within its 90 s window).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step bigint NOT NULL DEFAULT 0;
+
+-- Failed sign-ins, for throttling. Not tenant data (it exists before anyone is identified), so no RLS.
+CREATE TABLE IF NOT EXISTS login_failures (
+    id         bigserial PRIMARY KEY,
+    email_norm text NOT NULL,
+    ip         text NOT NULL,
+    at         timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_failures_at_idx ON login_failures (at);
+
 -- Login lookup runs before a tenant is known; this narrow definer function is the only RLS bypass.
-CREATE OR REPLACE FUNCTION auth_lookup(p_email text)
-RETURNS TABLE (id uuid, tenant_id uuid, password_hash text, role text, totp_secret text)
+DROP FUNCTION IF EXISTS auth_lookup(text);
+CREATE FUNCTION auth_lookup(p_email text)
+RETURNS TABLE (id uuid, tenant_id uuid, password_hash text, role text, totp_secret text, totp_last_step bigint)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-    SELECT id, tenant_id, password_hash, role, totp_secret
+    SELECT id, tenant_id, password_hash, role, totp_secret, totp_last_step
       FROM users WHERE lower(email) = lower(p_email) AND is_active
 $$;
 
@@ -257,6 +270,8 @@ GRANT SELECT, INSERT ON report_runs TO mis_app;
 GRANT UPDATE (status, decided_by, decided_at, decision_note, distributed_at, recipients) ON report_runs TO mis_app;
 GRANT SELECT, INSERT, DELETE ON report_recipients TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
+GRANT SELECT, INSERT, DELETE ON login_failures TO mis_app;
+GRANT USAGE ON SEQUENCE login_failures_id_seq TO mis_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM mis_app;
 GRANT USAGE ON SEQUENCE audit_log_id_seq TO mis_app;
 REVOKE ALL ON FUNCTION auth_lookup(text) FROM PUBLIC;

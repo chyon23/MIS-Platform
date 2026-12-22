@@ -1,14 +1,36 @@
 """MIS Platform API: foundation (auth, MFA, roles, tenant-scoped branches, audit log)."""
 import psycopg2
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import audit, mapping, masters, portal, report_runs
 from .db import tx
 from .deps import EMAIL, Role, User, current_user, require
+from .files import ScannerUnavailable
 from .security import hash_password, make_token, new_totp_secret, verify_password, verify_totp
 
 app = FastAPI(title="MIS Platform API")
+
+
+@app.exception_handler(ScannerUnavailable)
+def scanner_down(request: Request, exc: ScannerUnavailable):
+    return JSONResponse({"detail": "The virus scanner is not available right now. Please try again in a few minutes."},
+                        status_code=503)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Cache-Control", "no-store")  # API data and files are never cached by browsers
+    if not request.url.path.startswith(("/docs", "/openapi.json")):
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    return response
+
+
 app.include_router(portal.router)
 app.include_router(mapping.router)
 app.include_router(masters.router)
@@ -22,20 +44,41 @@ class LoginIn(BaseModel):
     totp: str | None = None
 
 
+MAX_FAILS_PER_EMAIL, MAX_FAILS_PER_IP, FAIL_WINDOW = 5, 30, "15 minutes"
+
+
 @app.post("/auth/login")
-def login(body: LoginIn):
-    # shortcut: no login rate limit yet; add per-IP/per-email throttling before going public
+def login(body: LoginIn, request: Request):
+    # Behind a reverse proxy, run uvicorn with --proxy-headers so this is the client's address, not the proxy's.
+    ip = request.client.host if request.client else "unknown"
+    email = body.email.strip().lower()
     with tx() as cur:
-        cur.execute("SELECT * FROM auth_lookup(%s)", (body.email,))
+        cur.execute("DELETE FROM login_failures WHERE at < now() - interval '1 day'")
+        cur.execute("SELECT count(*) FILTER (WHERE email_norm = %s) AS by_email, count(*) FILTER (WHERE ip = %s) AS by_ip"
+                    f" FROM login_failures WHERE at > now() - interval '{FAIL_WINDOW}'", (email, ip))
+        fails = cur.fetchone()
+        if fails["by_email"] >= MAX_FAILS_PER_EMAIL or fails["by_ip"] >= MAX_FAILS_PER_IP:
+            raise HTTPException(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        cur.execute("SELECT * FROM auth_lookup(%s)", (email,))
         row = cur.fetchone()
     ok = verify_password(body.password, row["password_hash"] if row else None)
+    step = None
     if row and ok and row["totp_secret"]:
         if not body.totp:
             raise HTTPException(401, "TOTP code required")
-        ok = verify_totp(row["totp_secret"], body.totp)
+        step = verify_totp(row["totp_secret"], body.totp, row["totp_last_step"])
+        ok = step is not None
+    with tx() as cur:
+        if ok:
+            cur.execute("DELETE FROM login_failures WHERE email_norm = %s", (email,))
+        else:
+            cur.execute("INSERT INTO login_failures (email_norm, ip) VALUES (%s, %s)", (email, ip[:64]))
     if row:
         with tx(row["tenant_id"], row["id"]) as cur:
-            audit.record(cur, row["tenant_id"], row["id"], "login.success" if ok else "login.failure")
+            if step:
+                cur.execute("UPDATE users SET totp_last_step = %s WHERE id = %s", (step, row["id"]))
+            audit.record(cur, row["tenant_id"], row["id"], "login.success" if ok else "login.failure", None,
+                         {"ip": ip})
     if not ok:
         raise HTTPException(401, "Wrong email, password or code")
     return {"token": make_token(row["id"], row["tenant_id"], bool(row["totp_secret"])),
@@ -62,10 +105,11 @@ def totp_enable(body: CodeIn, user: User = Depends(current_user)):
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("SELECT totp_pending FROM users WHERE id = %s", (user.id,))
         pending = cur.fetchone()["totp_pending"]
-        if not pending or not verify_totp(pending, body.code):
+        step = verify_totp(pending, body.code) if pending else None
+        if not step:
             raise HTTPException(400, "Code does not match")
-        cur.execute("UPDATE users SET totp_secret = totp_pending, totp_pending = NULL WHERE id = %s",
-                    (user.id,))
+        cur.execute("UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_last_step = %s"
+                    " WHERE id = %s", (step, user.id))
         audit.record(cur, user.tenant_id, user.id, "mfa.enabled", f"user:{user.id}")
     return {"token": make_token(user.id, user.tenant_id, True)}
 

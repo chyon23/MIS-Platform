@@ -73,7 +73,11 @@ def totp(secret: str, at: float | None = None) -> str:
     return f"{code:06d}"
 
 
-def verify_totp(secret: str, code: str) -> bool:
-    # shortcut: accepts a code again within its 90 s window (no replay store); add last-used counter before production
+def verify_totp(secret: str, code: str, last_step: int = 0) -> int | None:
+    """Return the matching time step, or None. Steps at or before last_step are refused, so a code works once."""
     now = time.time()
-    return any(hmac.compare_digest(totp(secret, now + d * 30), code.strip()) for d in (-1, 0, 1))
+    for d in (-1, 0, 1):
+        step = int((now + d * 30) // 30)
+        if step > last_step and hmac.compare_digest(totp(secret, step * 30), code.strip()):
+            return step
+    return None

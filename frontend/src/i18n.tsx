@@ -131,6 +131,9 @@ const SERVER_BN: [RegExp, string][] = [
   [/^Wrong email, password or code/, "ইমেইল, পাসওয়ার্ড বা কোড ভুল"],
   [/^Code does not match/, "কোড মেলেনি"],
   [/^Not allowed for your role/, "আপনার ভূমিকায় এটি করা যায় না"],
+  [/^Too many failed sign-ins/, "অনেকবার ভুল সাইন-ইন হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন"],
+  [/^The virus scanner is not available/, "ভাইরাস স্ক্যানার এখন চালু নেই। কয়েক মিনিট পরে আবার চেষ্টা করুন"],
+  [/^The file was flagged by the virus scanner/, "ভাইরাস স্ক্যানার ফাইলটিতে সমস্যা পেয়েছে, তাই গ্রহণ করা হয়নি"],
 ];
 
 export function serverText(t: Strings, message: string) {

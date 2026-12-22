@@ -33,6 +33,8 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **WP4 reports and approval (done):** daily sales flash per branch: today, month to date, days reported, monthly target, pro-rata MTD target, achievement %. Decimal arithmetic; a branch without an accepted file shows MISSING or NOT ACCEPTED, never 0. Excel and PDF output, each with the sources (file, sha256, mapping version) behind every figure. PDFs are rendered by WeasyPrint in its own container (`pdf` in docker-compose), which shapes Bangla correctly and is not allowed to fetch any URL; leave `PDF_RENDERER_URL` empty for Excel only. Maker-checker approval: the maker can never approve, approval names the exact file hash, regenerating supersedes a pending version. Only approved reports can be emailed, only to the report type's recipient list; a later correction is sent as REVISED. Reports tab for MIS and approvers.
 
+- **WP5 hardening (done):** login throttling (per email and per address), one-time authenticator codes, stricter macro checks (VBA, Excel 4.0 macro sheets, ActiveX), optional ClamAV scan of every upload (fails closed), security headers, file-level refusals answered to email senders, daily audit-log anchors kept outside the database, encrypted backups (database + raw files) with an automatic restore test. See [OPERATIONS.md](OPERATIONS.md) for schedules, backup rules and the onboarding checklist.
+
 ### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
 4. Stock position report template
-5. Upload hardening, backups, pilot onboarding
+5. Setup screens (branches, users, report fields) to cut onboarding time

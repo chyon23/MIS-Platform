@@ -15,7 +15,8 @@ from email.utils import getaddresses, parseaddr
 
 from . import audit
 from .db import tx
-from .files import FileRejected
+from .files import FileRejected, ScannerUnavailable
+from .notify import send_email
 from .portal import record_submission
 
 TOKEN = re.compile(r"\+([0-9a-f]{32})@", re.I)
@@ -72,7 +73,12 @@ def ingest(msg: email.message.EmailMessage) -> list[dict]:
                 audit.record(cur, match["tenant_id"], match["user_id"], "submission.rejected", f"email:{name}",
                              {"reason": str(e), "channel": "email"})
                 results.append({"status": "rejected", "file": name, "reason": str(e)})
-    # shortcut: rejected senders get no reply email yet; the reject-and-resubmit loop (next package) adds it
+    rejected = [r for r in results if r["status"] == "rejected"]
+    if rejected:  # tell the sender; data errors are also emailed by process(), this covers file-level refusals
+        lines = "\n".join(f"- {r.get('file', '')}: {r['reason']}" for r in rejected if "reason" in r)
+        if lines:
+            send_email([sender], f"Not accepted: {subject[:80]}",
+                       f"These attachments were not accepted / এই ফাইলগুলো গ্রহণ করা যায়নি:\n{lines}\n")
     return results
 
 
@@ -84,7 +90,11 @@ def poll() -> None:
     for num in ids[0].split():
         _, data = imap.fetch(num, "(RFC822)")
         msg = email.message_from_bytes(data[0][1], policy=email.policy.default)
-        print(num.decode(), ascii(ingest(msg)))
+        try:
+            print(num.decode(), ascii(ingest(msg)))
+        except ScannerUnavailable as e:
+            print(num.decode(), "kept unread, will retry:", ascii(str(e)))
+            continue  # stays unread, so the next poll tries again
         imap.store(num, "+FLAGS", "\\Seen")
     imap.logout()
 

@@ -5,3 +5,4 @@ httpx==0.28.1
 python-multipart==0.0.37
 python-calamine==0.11.0
 xlsxwriter==3.3.7
+cryptography==51.0.1

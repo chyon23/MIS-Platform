@@ -5,3 +5,5 @@ phase0/pilot_*.csv
 .venv/
 __pycache__/
 storage/
+anchors/
+backups/

@@ -1,0 +1,54 @@
+# Operations and pilot onboarding
+
+How to run MIS Platform safely for a design partner. Commands run from `backend/` with the project venv
+(`..\.venv\Scripts\python` on Windows).
+
+## 1. Scheduled jobs
+
+| Job | Command | When | Why |
+|---|---|---|---|
+| Reminders | `python -m app.jobs remind` | every 15 min | email branches that missed the cut-off (once per day) |
+| Email-in | `python -m app.email_in poll` | every 5 min, if IMAP is set | pick up files sent by email |
+| Audit anchor | `python -m app.jobs anchor` | daily | write each company's audit-log head outside the database |
+| Anchor check | `python -m app.jobs verify-anchors` | weekly | exit code 1 if any audit row was rewritten or removed |
+| Backup | `python -m app.backup create` | nightly | encrypted database dump + all raw files |
+| Restore test | `python -m app.backup restore-test` | monthly, and after every upgrade | proves the backup can be restored; result appended to `backups/restore-tests.jsonl` |
+
+On Windows, create each with Task Scheduler ("Start a program": the venv's `python.exe`, arguments as above,
+"Start in": the `backend` folder). On Linux use cron. A failed job should alert someone: check exit codes.
+
+## 2. Backups: rules that matter
+
+- Create the key once with `python -m app.backup keygen` and put it in `.env` as `BACKUP_KEY`.
+- **Keep a copy of the key off this server** (password manager or sealed paper). Without it, backups cannot be read.
+- **Keep copies of `backups/` off this server too** (another machine, cloud storage). Key and backups must not travel together.
+- Targets from SECURITY_AND_GOVERNANCE.md: lose at most 24 hours of data (RPO), be back within 8 hours (RTO).
+  A nightly backup meets the RPO only if it actually runs: check `restore-tests.jsonl` every month.
+- To restore for real: decrypt the newest backup, `pg_restore` the `db.dump` into an empty database, copy
+  `storage/` back to `STORAGE_DIR`, run `python -m app.bootstrap init` (re-applies grants), then `verify-anchors`.
+
+## 3. Security settings to check before a pilot
+
+- `.env` holds real secrets: random owner/app passwords, `TOKEN_SECRET` (48+ random characters), `BACKUP_KEY`.
+- Serve the app over HTTPS only, behind a reverse proxy (Caddy or nginx). Run uvicorn with `--proxy-headers`
+  and `--forwarded-allow-ips` set to the proxy, so login throttling sees real client addresses.
+- Database and PDF renderer listen on `127.0.0.1` only; do not expose ports 5433 or 5005.
+- Optional ClamAV: add a `clamav/clamav` service to docker-compose (needs about 2 GB RAM for signatures), publish
+  3310 on 127.0.0.1, set `CLAMD_HOST=127.0.0.1`. While it is down, uploads are refused (fail closed).
+- Admins and approvers must turn on two-step sign-in at first login. Each authenticator code works once.
+- 5 failed sign-ins for one email (or 30 from one address) within 15 minutes block further tries for 15 minutes.
+
+## 4. Onboarding a design partner (target: 10 person-days or less)
+
+1. **Before day 1:** NDA and LOI signed (phase0/LOI_TEMPLATE.md); confirm only sales/stock data, no HR or ID data.
+2. **Company and admin:** `python -m app.bootstrap create-tenant "Company" admin@company.com`; admin sets up two-step sign-in.
+3. **Branches, users, report types:** via the API (`/docs`) until setup screens exist: branches, one submitter per
+   branch (with `branch_id`), MIS officer, approver (never the same person as the MIS officer).
+4. **Report fields and rules:** `PUT /report-types/{code}/fields` (types, required, min, `lookup: sku`, qty × price rule).
+5. **Master data:** upload SKU list and this month's targets from the Master data tab (templates provided).
+6. **Formats:** ask each branch for one real file; set its format once on the mapping screen.
+7. **Recipients:** set the report's recipient list (admin, Reports tab).
+8. **Parallel run (1–2 weeks):** the old manual report and ours side by side; compare totals daily; log every difference.
+9. **Go live:** branches stop sending to WhatsApp; measure minutes saved against the Phase 0 baseline.
+
+Record onboarding hours per step: it is the main input to pricing and the Phase 1 exit criteria.

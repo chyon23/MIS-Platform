@@ -3,6 +3,7 @@ Run from backend/:  ..\\.venv\\Scripts\\python -m unittest -v
 Needs the compose database running and ../.env filled in.
 """
 import os
+import time
 import unittest
 
 import psycopg2
@@ -58,8 +59,21 @@ class Foundation(unittest.TestCase):
         wrong = "000000" if self.totp(secret) != "000000" else "111111"
         self.assertEqual(self.c.post("/auth/login", json={"email": "admin@c.test", "password": "password-c-123",
                                                           "totp": wrong}).status_code, 401)
-        h = self.login("admin@c.test", "password-c-123", self.totp(secret))
+        used = self.totp(secret)  # this code was just used to turn MFA on
+        self.assertEqual(self.c.post("/auth/login", json={"email": "admin@c.test", "password": "password-c-123",
+                                                          "totp": used}).status_code, 401)  # no replay
+        nxt = self.totp(secret, time.time() + 30)  # the next code (accepted within the clock-drift window)
+        h = self.login("admin@c.test", "password-c-123", nxt)
         self.assertEqual(self.c.post("/branches", headers=h, json={"code": "X", "name": "x"}).status_code, 201)
+        self.assertEqual(self.c.post("/auth/login", json={"email": "admin@c.test", "password": "password-c-123",
+                                                          "totp": nxt}).status_code, 401)  # each code works once
+
+    def test_login_throttling(self):
+        bad = {"email": "Throttle@x.test", "password": "wrong-wrong-1"}
+        codes = [self.c.post("/auth/login", json=bad).status_code for _ in range(6)]
+        self.assertEqual(codes, [401] * 5 + [429])
+        self.assertEqual(self.c.post("/auth/login", json={"email": "throttle@x.test",
+                                                          "password": "anything-1"}).status_code, 429)
 
     def test_wrong_password_and_bad_token(self):
         self.assertEqual(self.c.post("/auth/login", json={"email": "admin@a.test", "password": "nope-nope-nope"})
