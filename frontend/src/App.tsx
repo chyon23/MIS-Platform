@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, clearToken, getAiStatus, getToken, Me, ReportType } from "./api";
+import { api, ApiError, clearToken, getAiStatus, getToken, Me, ReportType } from "./api";
 import { Login, MfaSetup } from "./Auth";
+import { Audit } from "./Audit";
 import { Dashboard } from "./Dashboard";
 import { Ask } from "./Ask";
 import { Kpi } from "./Kpi";
@@ -18,8 +19,9 @@ export default function App() {
   const [lang, setLang] = useState<Lang>((localStorage.getItem("mis_lang") as Lang) ?? "bn");
   const [me, setMe] = useState<Me | null>(null);
   const [reportTypes, setReportTypes] = useState<ReportType[]>([]);
-  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "dash" | "kpi" | "ask" | "setup">("board");
+  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "dash" | "kpi" | "ask" | "setup" | "audit">("board");
   const [checked, setChecked] = useState(false);
+  const [offline, setOffline] = useState(false);
   const t = STRINGS[lang];
 
   const [aiOn, setAiOn] = useState(false);
@@ -40,8 +42,14 @@ export default function App() {
       setReportTypes(types);
       setMe(user);
       if (user.role === "submitter") setTab("upload");
-    } catch {
-      setMe(null);
+      setOffline(false);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) setMe(null);
+      else {  // server down or restarting: keep the session and try again, never show the sign-in page for this
+        setOffline(true);
+        setTimeout(() => loadMe(), 5000);
+        return;
+      }
     } finally {
       setChecked(true);
     }
@@ -66,7 +74,8 @@ export default function App() {
   };
 
   let body;
-  if (!checked) body = <p className="card narrow">{t.loading}</p>;
+  if (offline && !me) body = <p className="card narrow msg late" role="status">{t.serverDown}</p>;
+  else if (!checked) body = <p className="card narrow">{t.loading}</p>;
   else if (!me) body = <Login onDone={loadMe} />;
   else if (MFA_ROLES.includes(me.role) && !me.mfa) body = <MfaSetup onDone={loadMe} />;
   else if (me.role === "submitter") body = <Upload me={me} reportTypes={reportTypes} />;
@@ -75,7 +84,7 @@ export default function App() {
     const canReports = canUpload || me.role === "approver";
     const tabs = [["board", t.tabBoard, true], ["upload", t.tabUpload, canUpload], ["masters", t.tabMasters, canUpload],
                   ["dash", t.tabDash, true], ["kpi", t.tabKpi, true], ["ask", t.tabAsk, aiOn], ["reports", t.tabReports, canReports], ["recon", t.tabRecon, canReports],
-                  ["setup", t.tabSetup, canUpload]] as const;
+                  ["setup", t.tabSetup, canUpload], ["audit", t.tabAudit, me.role === "admin"]] as const;
     body = (
       <>
         <nav className="tabs" aria-label="sections">
@@ -90,6 +99,7 @@ export default function App() {
           : tab === "dash" ? <Dashboard />
           : tab === "kpi" ? <Kpi me={me} reportTypes={reportTypes} />
           : tab === "ask" && aiOn ? <Ask />
+          : tab === "audit" && me.role === "admin" ? <Audit />
           : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} />
           : <StatusBoard me={me} reportTypes={reportTypes} />}
       </>

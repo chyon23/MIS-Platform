@@ -2,6 +2,7 @@
     python -m app.jobs remind          every 15 min: email branches that missed the cut-off
     python -m app.jobs anchor          daily: write each company's audit-log head to ANCHOR_FILE
     python -m app.jobs verify-anchors  any time: check the database still matches every saved anchor
+    python -m app.jobs auto-reports    every 5 min: build scheduled reports that are due, ask approvers to review
     python -m app.jobs kpi-alerts      after the day's cut-offs (and again later): email new KPI threshold breaches
 shortcut: run by Windows Task Scheduler / cron; move to a job queue (procrastinate) when there are more jobs.
 """
@@ -15,6 +16,8 @@ from . import audit
 from .db import tx
 from .notify import send_email
 from .portal import status_rows
+
+BD = dt.timezone(dt.timedelta(hours=6))  # Bangladesh time, no daylight saving
 
 
 def remind() -> list[dict]:
@@ -112,10 +115,66 @@ def kpi_alerts(business_date: dt.date | None = None) -> list[dict]:
     return out
 
 
+
+def auto_reports(now: dt.datetime | None = None) -> list[dict]:
+    """Build each due scheduled report once per day, then ask the approvers to review it.
+
+    Skipped when a run for that report, template and date already exists (made by a person or earlier by this job).
+    A calculation error is recorded once per day and not retried; a PDF renderer outage is retried on the next tick.
+    """
+    from .report_runs import GenerateIn, build_run
+    from .reports import RendererUnavailable
+    now = now or dt.datetime.now(BD)
+    made = []
+    with tx() as cur:
+        cur.execute("SELECT list_tenant_ids() AS id")
+        tenant_ids = [r["id"] for r in cur.fetchall()]
+    for tenant_id in tenant_ids:
+        with tx(tenant_id) as cur:
+            cur.execute("SELECT * FROM report_schedules WHERE active AND run_at <= %s", (now.time(),))
+            schedules = cur.fetchall()
+        for s in schedules:
+            day = now.date() - dt.timedelta(days=s["day_offset"])
+            target = f"report_schedule:{s['id']}:{day}"
+            try:
+                with tx(tenant_id) as cur:
+                    cur.execute("SELECT 1 FROM report_runs r JOIN report_types rt ON rt.id = r.report_type_id"
+                                " WHERE rt.code = %s AND r.template = %s AND r.business_date = %s",
+                                (s["report_type"], s["template"], day))
+                    if cur.fetchone():
+                        continue
+                    cur.execute("SELECT 1 FROM audit_log WHERE action = 'report.auto_failed' AND target = %s", (target,))
+                    if cur.fetchone():
+                        continue
+                    run = build_run(cur, tenant_id, None, GenerateIn(report_type=s["report_type"], business_date=day,
+                                                                     template=s["template"], **s["options"]))
+                    cur.execute("SELECT name FROM report_types WHERE code = %s", (s["report_type"],))
+                    name = cur.fetchone()["name"]
+                    cur.execute("SELECT email FROM users WHERE role IN ('approver', 'admin') AND is_active ORDER BY email")
+                    to = [r["email"] for r in cur.fetchall()]
+                    delivered = send_email(to, f"Ready for approval: {name} {day} / অনুমোদনের অপেক্ষায়",
+                                           f"The {name} report for {day} was built automatically and is waiting for your "
+                                           f"approval in the Reports tab. Nothing is sent before someone approves it.\n\n"
+                                           f"{day} তারিখের {name} রিপোর্ট স্বয়ংক্রিয়ভাবে তৈরি হয়েছে; রিপোর্ট ট্যাবে "
+                                           f"অনুমোদনের অপেক্ষায়। অনুমোদনের আগে কিছু পাঠানো হবে না।\n") if to else False
+                    audit.record(cur, tenant_id, None, "report.auto_generated", target,
+                                 {"run_id": run["id"], "notified": to, "delivered": delivered})
+                    made.append({"tenant_id": str(tenant_id), "report_type": s["report_type"], "date": str(day), **run})
+            except RendererUnavailable:
+                continue  # the transaction rolled back; the next tick tries again
+            except ValueError as e:
+                with tx(tenant_id) as cur:
+                    audit.record(cur, tenant_id, None, "report.auto_failed", target, {"error": str(e)[:300]})
+    return made
+
+
 if __name__ == "__main__":
     command = sys.argv[1:]
     if command == ["remind"]:
         for item in remind():
+            print(ascii(item))
+    elif command == ["auto-reports"]:
+        for item in auto_reports():
             print(ascii(item))
     elif command == ["kpi-alerts"]:
         for item in kpi_alerts():
@@ -130,3 +189,4 @@ if __name__ == "__main__":
         sys.exit(1 if problems else 0)
     else:
         raise SystemExit(__doc__)
+

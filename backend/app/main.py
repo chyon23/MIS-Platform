@@ -1,15 +1,18 @@
 """MIS Platform API: foundation (auth, MFA, roles, tenant-scoped branches, audit log)."""
+import datetime as dt
+import json
 import os
 
 import psycopg2
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import ai_api, audit, connector, feed, kpi_api, mapping, masters, portal, recon_api, report_runs, templates
 from .db import tx
 from .deps import EMAIL, Role, User, current_user, require
 from .files import ScannerUnavailable
+from .jobs import BD
 from .notify import send_email
 from .security import hash_password, make_token, new_totp_secret, verify_password, verify_totp
 
@@ -286,12 +289,58 @@ def test_email(user: User = Depends(require("admin"))):
 
 # ---------- audit ----------
 
+def _audit_rows(cur, action: str | None, actor: str | None, date_from: dt.date | None, date_to: dt.date | None,
+                before_id: int | None, limit: int) -> list[dict]:
+    where, args = [], []
+    if action:
+        where.append("a.action LIKE %s")
+        args.append(action.replace("%", r"\%").replace("_", r"\_") + "%")
+    if actor == "system":
+        where.append("a.actor_id IS NULL")
+    elif actor:
+        where.append("u.email = %s")
+        args.append(actor.lower())
+    if date_from:
+        where.append("a.created_at >= %s")
+        args.append(dt.datetime.combine(date_from, dt.time(), BD))
+    if date_to:
+        where.append("a.created_at < %s")
+        args.append(dt.datetime.combine(date_to + dt.timedelta(days=1), dt.time(), BD))
+    if before_id:
+        where.append("a.id < %s")
+        args.append(before_id)
+    cur.execute("SELECT a.id, a.created_at, coalesce(u.email, 'system') AS actor, a.action, a.target, a.details"
+                " FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id"
+                + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY a.id DESC LIMIT %s", (*args, limit))
+    return cur.fetchall()
+
+
 @app.get("/audit")
-def list_audit(user: User = Depends(require("admin"))):
+def list_audit(action: str | None = None, actor: str | None = None, date_from: dt.date | None = None,
+               date_to: dt.date | None = None, before_id: int | None = None, limit: int = Query(100, ge=1, le=500),
+               user: User = Depends(require("admin"))):
+    """Newest first. Page with before_id = the last id shown. action matches a prefix, e.g. 'report.'."""
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT id, actor_id, action, target, details, created_at FROM audit_log"
-                    " ORDER BY id DESC LIMIT 200")
-        return cur.fetchall()
+        return _audit_rows(cur, action, actor, date_from, date_to, before_id, limit)
+
+
+@app.get("/audit.csv")
+def audit_csv(action: str | None = None, actor: str | None = None, date_from: dt.date | None = None,
+              date_to: dt.date | None = None, user: User = Depends(require("admin"))):
+    import csv
+    import io
+    with tx(user.tenant_id, user.id) as cur:
+        rows = _audit_rows(cur, action, actor, date_from, date_to, None, 50000)
+        audit.record(cur, user.tenant_id, user.id, "audit.exported", None,
+                     {"action": action, "actor": actor, "from": str(date_from), "to": str(date_to), "rows": len(rows)})
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "time", "actor", "action", "target", "details"])
+    for r in rows:
+        w.writerow([r["id"], r["created_at"].isoformat(), r["actor"], r["action"], r["target"] or "",
+                    json.dumps(r["details"], ensure_ascii=False) if r["details"] else ""])
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="audit_log.csv"', "Cache-Control": "no-store"})
 
 
 @app.get("/audit/verify")

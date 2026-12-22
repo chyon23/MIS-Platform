@@ -35,6 +35,11 @@ def job_kpi():
     return f"{len(kpi_alerts())} new KPI alert(s)"
 
 
+def job_auto_reports():
+    from .jobs import auto_reports
+    return f"{len(auto_reports())} report(s) built"
+
+
 def job_anchor():
     from .jobs import anchor
     return f"{len(anchor())} anchor(s)"
@@ -60,6 +65,7 @@ def job_restore_test():
 INTERVAL = [  # (name, every minutes, job)
     ("remind", 15, job_remind),
     ("email_in", 5, job_email_in),
+    ("auto_reports", 5, job_auto_reports),
 ]
 DAILY = [  # (name, time, job, only on day of month)
     ("kpi_alerts", _hhmm("KPI_ALERT_TIME", "21:00"), job_kpi, None),

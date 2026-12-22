@@ -430,6 +430,29 @@ ALTER TABLE kpis ADD COLUMN IF NOT EXISTS denominator text;
 ALTER TABLE kpis DROP CONSTRAINT IF EXISTS kpis_agg_check;
 ALTER TABLE kpis ADD CONSTRAINT kpis_agg_check CHECK (agg IN ('sum','count','avg','achievement','ratio'));
 
+-- Automatic report runs: the scheduler builds the report at run_at (Bangladesh time) for today - day_offset,
+-- then it waits for approval like any other run. generated_by is NULL for those (the scheduler is the maker).
+ALTER TABLE report_runs ALTER COLUMN generated_by DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS report_schedules (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id   uuid NOT NULL REFERENCES tenants(id),
+    report_type text NOT NULL,
+    template    text NOT NULL,
+    options     jsonb NOT NULL DEFAULT '{}'::jsonb,   -- amount_field / sku_field / qty_field
+    run_at      time NOT NULL,
+    day_offset  integer NOT NULL DEFAULT 0 CHECK (day_offset IN (0, 1)),
+    active      boolean NOT NULL DEFAULT true,
+    created_by  uuid REFERENCES users(id),
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, report_type, template)
+);
+ALTER TABLE report_schedules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE report_schedules FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON report_schedules;
+CREATE POLICY tenant_isolation ON report_schedules
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+
 -- App role: owns nothing, no BYPASSRLS, audit log is insert/select only.
 DO $$
 BEGIN
@@ -459,6 +482,7 @@ GRANT SELECT, INSERT ON api_keys TO mis_app;
 GRANT UPDATE (last_used_at, revoked_at) ON api_keys TO mis_app;
 GRANT SELECT, INSERT, UPDATE ON tenant_settings TO mis_app;
 GRANT SELECT, INSERT ON feed_keys TO mis_app;
+GRANT SELECT, INSERT, UPDATE ON report_schedules TO mis_app;
 GRANT UPDATE (last_used_at, revoked_at) ON feed_keys TO mis_app;
 GRANT SELECT, INSERT ON ai_drafts TO mis_app;
 GRANT UPDATE (notified) ON kpi_alerts TO mis_app;

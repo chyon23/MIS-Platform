@@ -68,5 +68,11 @@ Claude (Anthropic SDK, `claude-opus-5-6`), off until the server enables it and a
 - **Data feed for Power BI / Excel / Looker Studio:** read-only CSV (`/api/feed/kpis.csv`, `/api/feed/rows.csv`) with a feed key that reads only the report types it lists. Every read is audited. Setup in DEPLOY.md.
 - **Templates:** daily production (line-wise target, produced, rejected; rejected > produced is refused) and daily headcount per department (totals only, no names or IDs; present + absent + leave must equal on roll). Each comes with its KPIs, including the new **ratio** KPI (sum of one field ÷ sum of another, weighted correctly in the total).
 
+## Automatic reports and audit log screen (done)
+
+- **Automatic run** (Reports tab): per report, a time and "today's / yesterday's" date. The scheduler builds the report then (every 5 minutes it checks what is due), emails the approvers, and the run waits for approval like any other; nothing goes out before a person approves. It is skipped when a report for that date already exists; a calculation error is recorded once in the audit log, a PDF renderer outage is retried. Manual: `python -m app.jobs auto-reports`.
+- **Audit log tab** (admins): filter by action, person (or `system`) and dates, page back through history, open the details of any entry, download CSV (the export itself is audited), and check the hash chain in one click.
+- The app no longer shows the sign-in page when the server is briefly unreachable; it says so and retries.
+
 ### What is left
 Everything in the roadmap through Phase 3 is built. What remains needs real customers: Phase 0 interviews and a pilot, testing with real branch files, a real TallyPrime, real SMTP/WhatsApp/Anthropic keys; Phase 4 (person-level attendance, enterprise security) only on demand.

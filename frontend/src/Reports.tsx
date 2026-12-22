@@ -163,6 +163,48 @@ function AiSummary({ runId, canDraft }: { runId: string; canDraft: boolean }) {
   );
 }
 
+interface Schedule { id: string; report_type: string; template: Template; run_at: string; day_offset: 0 | 1; active: boolean }
+
+function AutoRun({ reportType, template, canEdit }: { reportType: string; template: Template; canEdit: boolean }) {
+  const t = useT();
+  const [form, setForm] = useState({ run_at: "11:00", day_offset: 0 as 0 | 1, active: false });
+  const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
+  useEffect(() => {
+    setMsg(null);
+    api<Schedule[]>("/reports/schedules").then((list) => {
+      const s = list.find((x) => x.report_type === reportType && x.template === template);
+      setForm(s ? { run_at: s.run_at.slice(0, 5), day_offset: s.day_offset, active: s.active } : { run_at: "11:00", day_offset: 0, active: false });
+    });
+  }, [reportType, template]);
+  async function save() {
+    try {
+      await api("/reports/schedules", { method: "PUT", body: JSON.stringify({ report_type: reportType, template, ...form }) });
+      setMsg({ kind: "ok", text: t.saved });
+    } catch (e) {
+      setMsg({ kind: "error", text: serverText(t, e instanceof Error ? e.message : String(e)) });
+    }
+  }
+  return (
+    <section className="card">
+      <h2>{t.autoTitle}</h2>
+      <p className="muted">{t.autoHelp}</p>
+      <fieldset className="row" disabled={!canEdit}>
+        <label className="inline"><input type="checkbox" checked={form.active}
+                                         onChange={(e) => setForm({ ...form, active: e.target.checked })} /> {t.autoOn}</label>
+        <label>{t.autoAt}<input type="time" value={form.run_at} onChange={(e) => setForm({ ...form, run_at: e.target.value })} /></label>
+        <label>{t.autoWhich}
+          <select value={form.day_offset} onChange={(e) => setForm({ ...form, day_offset: Number(e.target.value) as 0 | 1 })}>
+            <option value={0}>{t.autoToday}</option>
+            <option value={1}>{t.autoYesterday}</option>
+          </select>
+        </label>
+        {canEdit && <button type="button" onClick={save}>{t.save}</button>}
+      </fieldset>
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
 export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
   const [reportType, setReportType] = useState(preferredType(reportTypes));
@@ -249,6 +291,7 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
         <p className="muted">{t.reportHelp}</p>
         {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
       </section>
+      <AutoRun reportType={reportType} template={template} canEdit={isStaff} />
 
       {runs.length === 0 && <p className="card muted">{t.noRuns}</p>}
       {runs.map((run) => {

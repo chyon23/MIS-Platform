@@ -31,10 +31,10 @@ REVIEWERS = ("admin", "mis_officer", "approver")
 APPROVERS = ("admin", "approver")
 RUN_COLUMNS = ("r.id, rt.code AS report_type, r.template, r.business_date, r.version, r.status, r.sha256, r.pdf_sha256,"
                " r.summary,"
-               " r.generated_at, g.email AS generated_by, r.decided_at, d.email AS decided_by, r.decision_note,"
+               " r.generated_at, coalesce(g.email, 'scheduler') AS generated_by, r.decided_at, d.email AS decided_by, r.decision_note,"
                " r.distributed_at, r.recipients")
 RUN_FROM = (" FROM report_runs r JOIN report_types rt ON rt.id = r.report_type_id"
-            " JOIN users g ON g.id = r.generated_by LEFT JOIN users d ON d.id = r.decided_by")
+            " LEFT JOIN users g ON g.id = r.generated_by LEFT JOIN users d ON d.id = r.decided_by")
 
 
 def _run(cur, run_id: str, lock: bool = False) -> dict:
@@ -67,37 +67,41 @@ class GenerateIn(BaseModel):
 def generate(body: GenerateIn, user: User = Depends(require(*STAFF))):
     with tx(user.tenant_id, user.id) as cur:
         try:
-            calculate, to_xlsx, to_html = TEMPLATES[body.template]
-            result = calculate(cur, body)
+            return build_run(cur, user.tenant_id, user.id, body)
         except ValueError as e:
             raise HTTPException(422, str(e))
-        cur.execute("SELECT id FROM report_types WHERE code = %s", (body.report_type,))
-        rt_id = cur.fetchone()["id"]
-        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{rt_id}:{body.business_date}",))
-        cur.execute("SELECT coalesce(max(version), 0) + 1 AS v FROM report_runs"
-                    " WHERE report_type_id = %s AND business_date = %s", (rt_id, body.business_date))
-        version = cur.fetchone()["v"]
-        now = dt.datetime.now(dt.timezone.utc)
-        data = to_xlsx(result["summary"], result["inputs"], version, now)
-        digest = store(user.tenant_id, data)
-        try:
-            pdf = render_pdf(to_html(result["summary"], result["inputs"], version, now, digest))
         except RendererUnavailable as e:
             raise HTTPException(503, str(e))  # no half-made report: try again when the renderer is up
-        pdf_digest = store(user.tenant_id, pdf) if pdf else None
-        result["summary"].pop("all_alerts", None)  # full lists live in the files; the stored summary stays small
-        cur.execute("UPDATE report_runs SET status = 'superseded' WHERE report_type_id = %s AND business_date = %s"
-                    " AND template = %s AND status = 'pending_approval'", (rt_id, body.business_date, body.template))
-        cur.execute("INSERT INTO report_runs (tenant_id, template, report_type_id, business_date, version, sha256,"
-                    " pdf_sha256, summary, inputs, generated_by, generated_at)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-                    " RETURNING id", (user.tenant_id, body.template, rt_id, body.business_date, version, digest, pdf_digest,
-                                      json.dumps(result["summary"]), json.dumps(result["inputs"]), user.id, now))
-        run_id = cur.fetchone()["id"]
-        audit.record(cur, user.tenant_id, user.id, "report.generated", f"report_run:{run_id}",
-                     {"report_type": body.report_type, "template": body.template, "date": str(body.business_date),
-                      "version": version,
-                      "sha256": digest, "pdf_sha256": pdf_digest, "inputs": len(result["inputs"])})
+
+
+def build_run(cur, tenant_id, actor_id, body: GenerateIn) -> dict:
+    """Calculate, write Excel + PDF, store, record. actor_id None = the scheduler. Raises ValueError / RendererUnavailable."""
+    calculate, to_xlsx, to_html = TEMPLATES[body.template]
+    result = calculate(cur, body)
+    cur.execute("SELECT id FROM report_types WHERE code = %s", (body.report_type,))
+    rt_id = cur.fetchone()["id"]
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{rt_id}:{body.business_date}",))
+    cur.execute("SELECT coalesce(max(version), 0) + 1 AS v FROM report_runs"
+                " WHERE report_type_id = %s AND business_date = %s", (rt_id, body.business_date))
+    version = cur.fetchone()["v"]
+    now = dt.datetime.now(dt.timezone.utc)
+    data = to_xlsx(result["summary"], result["inputs"], version, now)
+    digest = store(tenant_id, data)
+    pdf = render_pdf(to_html(result["summary"], result["inputs"], version, now, digest))
+    pdf_digest = store(tenant_id, pdf) if pdf else None
+    result["summary"].pop("all_alerts", None)  # full lists live in the files; the stored summary stays small
+    cur.execute("UPDATE report_runs SET status = 'superseded' WHERE report_type_id = %s AND business_date = %s"
+                " AND template = %s AND status = 'pending_approval'", (rt_id, body.business_date, body.template))
+    cur.execute("INSERT INTO report_runs (tenant_id, template, report_type_id, business_date, version, sha256,"
+                " pdf_sha256, summary, inputs, generated_by, generated_at)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " RETURNING id", (tenant_id, body.template, rt_id, body.business_date, version, digest, pdf_digest,
+                                  json.dumps(result["summary"]), json.dumps(result["inputs"]), actor_id, now))
+    run_id = cur.fetchone()["id"]
+    audit.record(cur, tenant_id, actor_id, "report.generated", f"report_run:{run_id}",
+                 {"report_type": body.report_type, "template": body.template, "date": str(body.business_date),
+                  "version": version,
+                  "sha256": digest, "pdf_sha256": pdf_digest, "inputs": len(result["inputs"])})
     return {"id": str(run_id), "version": version, "sha256": digest, "pdf_sha256": pdf_digest,
             "status": "pending_approval"}
 
@@ -245,3 +249,44 @@ def set_recipients(report_type: str, body: RecipientsIn, user: User = Depends(re
                         (user.tenant_id, rt["id"], e))
         audit.record(cur, user.tenant_id, user.id, "report.recipients_set", f"report_type:{report_type}", {"emails": emails})
     return emails
+
+
+# ---------- automatic runs ----------
+
+class ScheduleIn(BaseModel):
+    report_type: str
+    template: Literal["sales_flash", "stock_position"] = "sales_flash"
+    run_at: dt.time
+    day_offset: Literal[0, 1] = 0  # 0: today's report, 1: yesterday's (for early-morning runs)
+    amount_field: str = "amount"
+    sku_field: str = "sku"
+    qty_field: str = "qty"
+    active: bool = True
+
+
+@router.get("/schedules")
+def list_schedules(user: User = Depends(require(*REVIEWERS))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT id, report_type, template, options, run_at, day_offset, active FROM report_schedules"
+                    " ORDER BY report_type, template")
+        return cur.fetchall()
+
+
+@router.put("/schedules")
+def save_schedule(body: ScheduleIn, user: User = Depends(require(*STAFF))):
+    """One schedule per report type and template; saving again changes it."""
+    options = {k: getattr(body, k) for k in ("amount_field", "sku_field", "qty_field")}
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT 1 FROM report_types WHERE code = %s", (body.report_type,))
+        if not cur.fetchone():
+            raise HTTPException(422, "Unknown report type")
+        cur.execute("INSERT INTO report_schedules (tenant_id, report_type, template, options, run_at, day_offset, active,"
+                    " created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT (tenant_id, report_type, template) DO UPDATE SET options = EXCLUDED.options,"
+                    " run_at = EXCLUDED.run_at, day_offset = EXCLUDED.day_offset, active = EXCLUDED.active RETURNING id",
+                    (user.tenant_id, body.report_type, body.template, json.dumps(options), body.run_at, body.day_offset,
+                     body.active, user.id))
+        sid = cur.fetchone()["id"]
+        audit.record(cur, user.tenant_id, user.id, "report.schedule_saved", f"report_schedule:{sid}",
+                     body.model_dump(mode="json"))
+    return {"id": str(sid)}
