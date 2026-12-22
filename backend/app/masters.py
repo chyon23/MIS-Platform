@@ -1,0 +1,157 @@
+"""Master data uploaded from Excel/CSV: SKUs (product list) and monthly branch targets.
+A file is saved only if it has no blocking errors; rows are added or updated, never deleted.
+"""
+import datetime as dt
+import io
+import re
+from typing import Literal
+
+import xlsxwriter
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
+
+from . import audit
+from .db import tx
+from .deps import User, current_user, require
+from .files import MAX_BYTES, FileRejected, check_file, store
+from .parse import BN_DIGITS, Unreadable, apply_mapping, code_norm, issue, norm_header, read_sheet, to_date
+from .portal import STAFF
+
+router = APIRouter(prefix="/masters")
+
+KINDS = {
+    "skus": {
+        "fields": [{"name": "code", "label": "Code", "type": "text", "required": True},
+                   {"name": "name", "label": "Name", "type": "text", "required": True},
+                   {"name": "category", "label": "Category", "type": "text"},
+                   {"name": "unit_price", "label": "Unit price", "type": "number", "min": 0}],
+        "example": ["A100", "Miniket rice 5kg", "Rice", 450],
+    },
+    "targets": {
+        "fields": [{"name": "branch_code", "label": "Branch code", "type": "text", "required": True},
+                   {"name": "month", "label": "Month", "type": "text", "required": True},
+                   {"name": "amount", "label": "Target amount", "type": "number", "required": True, "min": 0}],
+        "example": ["D01", "2027-01", 2500000],
+    },
+}
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def parse_month(text: str) -> dt.date:
+    """'2027-01', '01/2027', 'Jan 2027' or any full date -> first day of that month."""
+    t = str(text).translate(BN_DIGITS).strip()
+    for pattern, order in ((r"(\d{4})[-/.](\d{1,2})", "ym"), (r"(\d{1,2})[-/.](\d{4})", "my")):
+        m = re.fullmatch(pattern, t)
+        if m:
+            y, mo = (m.group(1), m.group(2)) if order == "ym" else (m.group(2), m.group(1))
+            return dt.date(int(y), int(mo), 1)
+    for fmt in ("%b %Y", "%B %Y"):
+        try:
+            return dt.datetime.strptime(t, fmt).date()
+        except ValueError:
+            pass
+    return to_date(t).replace(day=1)
+
+
+@router.get("/{kind}/template")
+def template(kind: Literal["skus", "targets"], user: User = Depends(require(*STAFF))):
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    ws = wb.add_worksheet(kind)
+    bold = wb.add_format({"bold": True})
+    ws.write_row(0, 0, [f["label"] for f in KINDS[kind]["fields"]], bold)
+    ws.write_row(1, 0, KINDS[kind]["example"])
+    ws.set_column(0, 3, 18)
+    wb.close()
+    return Response(buf.getvalue(), media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{kind}_template.xlsx"'})
+
+
+@router.post("/{kind}/upload")
+async def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...), user: User = Depends(require(*STAFF))):
+    data = await file.read(MAX_BYTES + 1)
+    try:
+        file_kind = check_file(file.filename or "upload", data)
+        _, _, rows = read_sheet(file_kind, data)
+    except (FileRejected, Unreadable) as e:
+        raise HTTPException(422, str(e))
+    fields = KINDS[kind]["fields"]
+    key = ["code"] if kind == "skus" else ["branch_code", "month"]
+    present = {norm_header(h) for h in (rows[0] if rows else [])}
+    columns = {f["name"]: f["label"] for f in fields if f.get("required") or norm_header(f["label"]) in present}
+    records, issues, layout_ok = apply_mapping(rows, 1, columns, fields, key)
+
+    with tx(user.tenant_id, user.id) as cur:
+        if layout_ok and kind == "skus":
+            seen = {}
+            for row, r in records:  # "a100" and "A100" are the same product
+                n = code_norm(r["code"] or "")
+                if n in seen:
+                    issues.append(issue("duplicate", row, "code", r["code"], first_row=seen[n]))
+                seen.setdefault(n, row)
+        if layout_ok and kind == "targets":
+            cur.execute("SELECT id, upper(code) AS code FROM branches")
+            branches = {b["code"]: b["id"] for b in cur.fetchall()}
+            for row, r in records:
+                if r["branch_code"] and code_norm(r["branch_code"]) not in branches:
+                    issues.append(issue("unknown_code", row, "branch_code", r["branch_code"]))
+                try:
+                    r["month"] = parse_month(r["month"]) if r["month"] else None
+                except ValueError:
+                    issues.append(issue("not_month", row, "month", r["month"]))
+        if not layout_ok or any(i["severity"] == "block" for i in issues):
+            return {"saved": False, "issues": issues}
+
+        inserted = updated = 0
+        for _, r in records:
+            if kind == "skus":
+                cur.execute("""INSERT INTO skus (tenant_id, code, code_norm, name, category, unit_price)
+                               VALUES (%s, %s, %s, %s, %s, %s)
+                               ON CONFLICT (tenant_id, code_norm) DO UPDATE SET code = EXCLUDED.code,
+                                   name = EXCLUDED.name,
+                                   -- a column left out of the file keeps its current values
+                                   category = CASE WHEN %s THEN EXCLUDED.category ELSE skus.category END,
+                                   unit_price = CASE WHEN %s THEN EXCLUDED.unit_price ELSE skus.unit_price END,
+                                   active = true, updated_at = now()
+                               RETURNING (xmax = 0) AS inserted""",
+                            (user.tenant_id, r["code"].strip(), code_norm(r["code"]), r["name"], r["category"],
+                             r["unit_price"], "category" in columns, "unit_price" in columns))
+            else:
+                cur.execute("""INSERT INTO targets (tenant_id, branch_id, month, amount) VALUES (%s, %s, %s, %s)
+                               ON CONFLICT (tenant_id, branch_id, month) DO UPDATE SET amount = EXCLUDED.amount,
+                                   updated_at = now()
+                               RETURNING (xmax = 0) AS inserted""",
+                            (user.tenant_id, branches[code_norm(r["branch_code"])], r["month"], r["amount"]))
+            if cur.fetchone()["inserted"]:
+                inserted += 1
+            else:
+                updated += 1
+        digest = store(user.tenant_id, data)  # keep the uploaded master file, like every other upload
+        audit.record(cur, user.tenant_id, user.id, f"master.{kind}_uploaded", f"file:{digest}",
+                     {"inserted": inserted, "updated": updated, "file": file.filename})
+    return {"saved": True, "inserted": inserted, "updated": updated, "issues": issues}
+
+
+@router.get("/skus")
+def list_skus(q: str = "", user: User = Depends(current_user)):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT count(*) AS n FROM skus WHERE active")
+        total = cur.fetchone()["n"]
+        cur.execute("SELECT code, name, category, unit_price FROM skus WHERE active"
+                    " AND (code_norm LIKE %s OR name ILIKE %s) ORDER BY code_norm LIMIT 200",
+                    (f"%{code_norm(q)}%", f"%{q.strip()}%"))
+        return {"total": total, "items": cur.fetchall()}
+
+
+@router.get("/targets")
+def list_targets(month: str | None = None, user: User = Depends(current_user)):
+    try:
+        first = parse_month(month) if month else dt.date.today().replace(day=1)
+    except ValueError:
+        raise HTTPException(422, "Month must look like 2027-01")
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT b.code AS branch_code, b.name AS branch_name, t.amount FROM branches b"
+                    " LEFT JOIN targets t ON t.branch_id = b.id AND t.month = %s"
+                    " WHERE %s::uuid IS NULL OR b.id = %s::uuid ORDER BY b.code",
+                    (first, user.branch_id, user.branch_id))
+        return {"month": first.isoformat()[:7], "items": cur.fetchall()}

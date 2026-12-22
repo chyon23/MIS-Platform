@@ -20,6 +20,11 @@ class Unreadable(ValueError):
     pass
 
 
+def code_norm(code) -> str:
+    """How product and branch codes are compared: trimmed, upper-case."""
+    return str(code).strip().upper()
+
+
 def norm_header(value) -> str:
     return re.sub(r"[\s_\-.:]+", " ", str(value).translate(BN_DIGITS)).strip().lower()
 
@@ -109,8 +114,18 @@ def issue(code: str, row=None, field=None, value=None, severity="block", **param
 
 
 def apply_mapping(rows: list[list], header_row: int, columns: dict, fields: list[dict],
-                  key_fields: list[str]) -> tuple[list[tuple[int, dict]], list[dict], bool]:
-    """Return (records as (excel_row, data), issues, layout_ok). layout_ok=False means the mapping no longer fits."""
+                  key_fields: list[str], lookups: dict[str, set] | None = None,
+                  rules: list[dict] | None = None) -> tuple[list[tuple[int, dict]], list[dict], bool]:
+    """Return (records as (excel_row, data), issues, layout_ok). layout_ok=False means the mapping no longer fits.
+    lookups: master code sets, e.g. {"sku": {"A100", ...}}; a field with "lookup": "sku" must be in it.
+    rules: cross-field checks, e.g. {"type": "product", "fields": ["qty", "price"], "equals": "amount"}."""
+    lookups = lookups or {}
+    for f in fields:
+        if f.get("lookup") and not lookups.get(f["lookup"]):
+            issues_note = [issue("lookup_empty", field=f["name"], severity="info", master=f["lookup"])]
+            break
+    else:
+        issues_note = []
     if header_row > len(rows):
         return [], [issue("header_row_missing", row=header_row)], False
     header = [norm_header(h) for h in rows[header_row - 1]]
@@ -151,11 +166,26 @@ def apply_mapping(rows: list[list], header_row: int, columns: dict, fields: list
                 issues.append(issue(f"not_{f.get('type', 'text')}", excel_row, name, value, sev))
                 record[name] = None
                 continue
+            master = lookups.get(f.get("lookup") or "")
+            if master and code_norm(record[name]) not in master:
+                issues.append(issue("unknown_code", excel_row, name, value, sev, master=f["lookup"]))
             if f.get("type") in ("number", "integer"):
                 if f.get("min") is not None and record[name] < f["min"]:
                     issues.append(issue("below_min", excel_row, name, value, sev, limit=f["min"]))
                 if f.get("max") is not None and record[name] > f["max"]:
                     issues.append(issue("above_max", excel_row, name, value, sev, limit=f["max"]))
+        for rule in rules or []:
+            if rule.get("type") == "product":
+                factors = [record.get(n) for n in rule["fields"]]
+                total = record.get(rule["equals"])
+                if None not in factors and total is not None:
+                    expected = 1.0
+                    for x in factors:
+                        expected *= x
+                    if abs(expected - total) > max(1.0, 0.01 * abs(total)):  # rounding and paisa allowed
+                        issues.append(issue("product_mismatch", excel_row, rule["equals"], total,
+                                            rule.get("severity", "warn"), expected=round(expected, 2),
+                                            factors="×".join(rule["fields"])))
         if key_fields:
             key = tuple(record.get(k) for k in key_fields)
             if all(k is not None for k in key):
@@ -167,7 +197,7 @@ def apply_mapping(rows: list[list], header_row: int, columns: dict, fields: list
         records.append((excel_row, record))
     if not records:
         issues.append(issue("no_rows"))
-    return records, issues[:MAX_ISSUES], True
+    return records, (issues_note + issues)[:MAX_ISSUES], True
 
 
 # Text for issue codes, used in emails (the UI has its own copy).
@@ -178,7 +208,9 @@ ISSUE_TEXT = {
         "above_max": "is above {limit}", "duplicate": "is repeated (first on row {first_row})",
         "column_missing": "column not found", "header_row_missing": "header row not found",
         "no_rows": "the file has no data rows", "unreadable": "the file could not be read",
-        "total_row_skipped": "total row skipped",
+        "total_row_skipped": "total row skipped", "unknown_code": "is not in the {master} list",
+        "product_mismatch": "does not match {factors} = {expected}", "lookup_empty": "{master} list is empty, not checked",
+        "not_month": "is not a month (use 2027-01)",
     },
     "bn": {
         "required": "খালি", "not_number": "সংখ্যা নয়", "not_integer": "পূর্ণসংখ্যা নয়",
@@ -186,7 +218,9 @@ ISSUE_TEXT = {
         "above_max": "{limit}-এর বেশি", "duplicate": "একাধিকবার আছে (প্রথম সারি {first_row})",
         "column_missing": "কলাম পাওয়া যায়নি", "header_row_missing": "হেডার সারি পাওয়া যায়নি",
         "no_rows": "ফাইলে কোনো ডেটা সারি নেই", "unreadable": "ফাইলটি পড়া যায়নি",
-        "total_row_skipped": "মোট-এর সারি বাদ দেওয়া হয়েছে",
+        "total_row_skipped": "মোট-এর সারি বাদ দেওয়া হয়েছে", "unknown_code": "{master} তালিকায় নেই",
+        "product_mismatch": "{factors} = {expected}-এর সাথে মেলে না", "lookup_empty": "{master} তালিকা খালি, যাচাই হয়নি",
+        "not_month": "মাস নয় (2027-01 লিখুন)",
     },
 }
 

@@ -139,11 +139,38 @@ CREATE TABLE IF NOT EXISTS submission_rows (
     PRIMARY KEY (submission_id, source_row)
 );
 
+-- ---------- master data ----------
+-- Product list. Uploads add or update by code; nothing is deleted (old reports keep their meaning).
+CREATE TABLE IF NOT EXISTS skus (
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    code       text NOT NULL,              -- as written in the master file
+    code_norm  text NOT NULL,              -- upper-case, trimmed: what lookups compare
+    name       text NOT NULL,
+    category   text,
+    unit_price numeric(14,2),
+    active     boolean NOT NULL DEFAULT true,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, code_norm)
+);
+
+-- Monthly sales target per branch (month = first day of the month).
+CREATE TABLE IF NOT EXISTS targets (
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    branch_id  uuid NOT NULL REFERENCES branches(id),
+    month      date NOT NULL CHECK (extract(day FROM month) = 1),
+    amount     numeric(16,2) NOT NULL CHECK (amount >= 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, branch_id, month)
+);
+
+-- Cross-field checks per report type, e.g. [{"type":"product","fields":["qty","price"],"equals":"amount"}]
+ALTER TABLE report_types ADD COLUMN IF NOT EXISTS rules jsonb NOT NULL DEFAULT '[]'::jsonb;
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -190,6 +217,7 @@ GRANT SELECT, INSERT ON submissions, mappings TO mis_app;
 -- the file record itself is immutable; only processing results change
 GRANT UPDATE (processing, mapping_id, issues, processed_at) ON submissions TO mis_app;
 GRANT SELECT, INSERT, DELETE ON submission_rows TO mis_app;
+GRANT SELECT, INSERT, UPDATE ON skus, targets TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM mis_app;
 GRANT USAGE ON SEQUENCE audit_log_id_seq TO mis_app;

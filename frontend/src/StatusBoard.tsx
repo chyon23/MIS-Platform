@@ -91,7 +91,7 @@ export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportTy
                       <ProcessingBadge processing={r.processing} />
                       {canDownload && r.submission_id && r.processing !== "accepted" && (
                         <> <button type="button" className="link" onClick={() => setMappingFor(r.submission_id)}>
-                          {t.setUpMapping}</button></>
+                          {r.processing === "rejected" ? t.seeErrors : t.setUpMapping}</button></>
                       )}
                     </td>
                     <td>{time(r.first_at)}</td>

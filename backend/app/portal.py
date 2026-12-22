@@ -69,18 +69,32 @@ class FieldSpec(BaseModel):
     min: float | None = None
     max: float | None = None
     severity: Literal["block", "warn"] = "block"
+    lookup: Literal["sku"] | None = None  # value must exist in that master list
+
+
+class ProductRule(BaseModel):
+    type: Literal["product"] = "product"
+    fields: list[str] = Field(min_length=2, max_length=3)
+    equals: str
+    severity: Literal["block", "warn"] = "warn"
 
 
 class FieldsIn(BaseModel):
     fields: list[FieldSpec] = Field(default_factory=list, max_length=60)
     key_fields: list[str] = Field(default_factory=list)
+    rules: list[ProductRule] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
-    def keys_exist(self):
+    def names_exist(self):
         names = [f.name for f in self.fields]
-        if len(set(names)) != len(names) or not set(self.key_fields) <= set(names):
-            raise ValueError("field names must be unique and key_fields must be among them")
+        used = set(self.key_fields) | {n for r in self.rules for n in [*r.fields, r.equals]}
+        if len(set(names)) != len(names) or not used <= set(names):
+            raise ValueError("field names must be unique; key_fields and rules must use defined fields")
         return self
+
+    def stored(self) -> tuple[str, list[str], str]:
+        return (json.dumps([f.model_dump(exclude_none=True) for f in self.fields]), self.key_fields,
+                json.dumps([r.model_dump() for r in self.rules]))
 
 
 class ReportTypeIn(FieldsIn):
@@ -93,7 +107,7 @@ class ReportTypeIn(FieldsIn):
 @router.get("/report-types")
 def list_report_types(user: User = Depends(current_user)):
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT code, name, cutoff, timezone, fields, key_fields FROM report_types ORDER BY code")
+        cur.execute("SELECT code, name, cutoff, timezone, fields, key_fields, rules FROM report_types ORDER BY code")
         return cur.fetchall()
 
 
@@ -103,10 +117,9 @@ def create_report_type(body: ReportTypeIn, user: User = Depends(require(*STAFF))
         cur.execute("SELECT 1 FROM pg_timezone_names WHERE name = %s", (body.timezone,))
         if not cur.fetchone():
             raise HTTPException(422, "Unknown timezone")
-        cur.execute("INSERT INTO report_types (tenant_id, code, name, cutoff, timezone, fields, key_fields)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (tenant_id, code) DO NOTHING RETURNING id",
-                    (user.tenant_id, body.code, body.name, body.cutoff, body.timezone,
-                     json.dumps([f.model_dump(exclude_none=True) for f in body.fields]), body.key_fields))
+        cur.execute("INSERT INTO report_types (tenant_id, code, name, cutoff, timezone, fields, key_fields, rules)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (tenant_id, code) DO NOTHING RETURNING id",
+                    (user.tenant_id, body.code, body.name, body.cutoff, body.timezone, *body.stored()))
         if not cur.fetchone():
             raise HTTPException(409, "Report type code already exists")
         audit.record(cur, user.tenant_id, user.id, "report_type.created", f"report_type:{body.code}",
@@ -117,8 +130,8 @@ def create_report_type(body: ReportTypeIn, user: User = Depends(require(*STAFF))
 @router.put("/report-types/{code}/fields")
 def set_fields(code: str, body: FieldsIn, user: User = Depends(require(*STAFF))):
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("UPDATE report_types SET fields = %s, key_fields = %s WHERE code = %s RETURNING id",
-                    (json.dumps([f.model_dump(exclude_none=True) for f in body.fields]), body.key_fields, code))
+        cur.execute("UPDATE report_types SET fields = %s, key_fields = %s, rules = %s WHERE code = %s RETURNING id",
+                    (*body.stored(), code))
         if not cur.fetchone():
             raise HTTPException(404, "Unknown report type")
         audit.record(cur, user.tenant_id, user.id, "report_type.fields_set", f"report_type:{code}",

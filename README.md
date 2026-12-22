@@ -29,6 +29,8 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **WP3 mapping and validation (done):** each report type lists its standard fields (type, required, min/max, block or warn) and key fields. Each branch gets a saved, versioned column mapping (sheet, header row, columns), set up on screen from a preview of its real file, with the data sheet and header row guessed and columns suggested. Every upload is parsed (xlsx/xls/csv, Bengali digits, "1,200", "(300)", DD/MM/YYYY, total rows skipped) and validated (required, type, range, duplicates). Bad files are rejected with Excel row numbers, the branch is emailed in Bangla and English, and the board shows "fix and resubmit". A changed layout goes back to MIS, not to the branch. Accepted rows are stored with their source row number.
 
+- **Master data (done):** products (SKUs) and monthly branch targets uploaded from Excel/CSV with a downloadable template. A file is saved only when it has no errors; rows are added or updated, never deleted, and columns left out of a file keep their values. Report fields can require a known SKU (`"lookup": "sku"`), and report types can carry a qty × price = amount rule (a warning by default, since discounts are common). Master data tab in the UI.
+
 ### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
 4. Excel/PDF reports, approval state machine, email distribution
 5. Upload hardening, backups, pilot onboarding

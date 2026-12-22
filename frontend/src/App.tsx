@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, clearToken, getToken, Me, ReportType } from "./api";
 import { Login, MfaSetup } from "./Auth";
+import { Masters } from "./Masters";
 import { Lang, LangContext, STRINGS } from "./i18n";
 import { StatusBoard } from "./StatusBoard";
 import { Upload } from "./Upload";
@@ -11,7 +12,7 @@ export default function App() {
   const [lang, setLang] = useState<Lang>((localStorage.getItem("mis_lang") as Lang) ?? "bn");
   const [me, setMe] = useState<Me | null>(null);
   const [reportTypes, setReportTypes] = useState<ReportType[]>([]);
-  const [tab, setTab] = useState<"board" | "upload">("board");
+  const [tab, setTab] = useState<"board" | "upload" | "masters">("board");
   const [checked, setChecked] = useState(false);
   const t = STRINGS[lang];
 
@@ -64,10 +65,11 @@ export default function App() {
           <nav className="tabs" aria-label="sections">
             <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")}>{t.tabBoard}</button>
             <button className={tab === "upload" ? "active" : ""} onClick={() => setTab("upload")}>{t.tabUpload}</button>
+            <button className={tab === "masters" ? "active" : ""} onClick={() => setTab("masters")}>{t.tabMasters}</button>
           </nav>
         )}
-        {tab === "upload" && canUpload
-          ? <Upload me={me} reportTypes={reportTypes} />
+        {tab === "upload" && canUpload ? <Upload me={me} reportTypes={reportTypes} />
+          : tab === "masters" && canUpload ? <Masters />
           : <StatusBoard me={me} reportTypes={reportTypes} />}
       </>
     );

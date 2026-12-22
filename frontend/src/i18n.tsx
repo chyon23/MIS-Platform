@@ -36,6 +36,16 @@ const en = {
   i_column_missing: "column not found", i_header_row_missing: "header row not found",
   i_no_rows: "the file has no data rows", i_unreadable: "the file could not be read",
   i_total_row_skipped: "total row skipped",
+  i_unknown_code: "is not in the {master} list", i_product_mismatch: "does not match {factors} = {expected}",
+  i_lookup_empty: "{master} list is empty, not checked", i_not_month: "is not a month (use 2027-01)",
+  seeErrors: "See errors",
+  tabMasters: "Master data", skuTitle: "Products (SKUs)", targetTitle: "Monthly targets",
+  skuHelp: "Upload the full product list. Codes are matched without regard to case; nothing is deleted.",
+  targetHelp: "One row per branch and month. Uploading again replaces that month's target.",
+  template: "Download template", masterSaved: "Saved", added: "added", updated: "updated",
+  masterNotSaved: "Nothing was saved. Fix these rows and upload again:",
+  search: "Search", skuCode: "Code", name: "Name", category: "Category", unitPrice: "Unit price",
+  month: "Month", targetAmount: "Target", noTarget: "No target",
 };
 
 const bn: typeof en = {
@@ -71,6 +81,16 @@ const bn: typeof en = {
   i_column_missing: "কলাম পাওয়া যায়নি", i_header_row_missing: "হেডার সারি পাওয়া যায়নি",
   i_no_rows: "ফাইলে কোনো ডেটা সারি নেই", i_unreadable: "ফাইলটি পড়া যায়নি",
   i_total_row_skipped: "মোট-এর সারি বাদ দেওয়া হয়েছে",
+  i_unknown_code: "{master} তালিকায় নেই", i_product_mismatch: "{factors} = {expected}-এর সাথে মেলে না",
+  i_lookup_empty: "{master} তালিকা খালি, যাচাই হয়নি", i_not_month: "মাস নয় (2027-01 লিখুন)",
+  seeErrors: "ভুলগুলো দেখুন",
+  tabMasters: "মাস্টার ডেটা", skuTitle: "পণ্য (SKU)", targetTitle: "মাসিক টার্গেট",
+  skuHelp: "পুরো পণ্যের তালিকা আপলোড করুন। কোড বড়/ছোট হাতের অক্ষর না দেখে মেলানো হয়; কিছু মোছা হয় না।",
+  targetHelp: "প্রতি শাখা ও মাসে একটি সারি। আবার আপলোড করলে ওই মাসের টার্গেট বদলে যায়।",
+  template: "টেমপ্লেট ডাউনলোড", masterSaved: "সেভ হয়েছে", added: "টি নতুন", updated: "টি হালনাগাদ",
+  masterNotSaved: "কিছুই সেভ হয়নি। নিচের সারিগুলো ঠিক করে আবার আপলোড করুন:",
+  search: "খুঁজুন", skuCode: "কোড", name: "নাম", category: "ক্যাটাগরি", unitPrice: "একক দাম",
+  month: "মাস", targetAmount: "টার্গেট", noTarget: "টার্গেট নেই",
 };
 
 export const STRINGS = { en, bn };
@@ -103,7 +123,7 @@ export function serverText(t: Strings, message: string) {
 export function issueText(t: Strings, i: Issue) {
   const template = (t as Record<string, unknown>)[`i_${i.code}`];
   const text = (typeof template === "string" ? template : i.code)
-    .replace("{limit}", String(i.limit ?? "")).replace("{first_row}", String(i.first_row ?? ""));
+    .replace(/\{(\w+)\}/g, (_, k: string) => String((i as unknown as Record<string, unknown>)[k] ?? ""));
   const where = [i.row ? `${t.row} ${i.row}` : "", i.field ?? ""].filter(Boolean).join(", ");
   const value = i.value ? ` “${i.value}”` : "";
   return where ? `${where}${value}: ${text}` : `${value ? value.trim() + ": " : ""}${text}`;

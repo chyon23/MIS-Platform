@@ -3,7 +3,7 @@ import psycopg2
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import audit, mapping, portal
+from . import audit, mapping, masters, portal
 from .db import tx
 from .deps import EMAIL, Role, User, current_user, require
 from .security import hash_password, make_token, new_totp_secret, verify_password, verify_totp
@@ -11,6 +11,7 @@ from .security import hash_password, make_token, new_totp_secret, verify_passwor
 app = FastAPI(title="MIS Platform API")
 app.include_router(portal.router)
 app.include_router(mapping.router)
+app.include_router(masters.router)
 
 # ---------- auth ----------
 

@@ -58,7 +58,7 @@ export interface ReportType {
 export type Processing = "unprocessed" | "needs_mapping" | "accepted" | "rejected";
 export interface Issue {
   code: string; severity: "block" | "warn" | "info"; row: number | null; field: string | null;
-  value?: string; limit?: number; first_row?: number;
+  value?: string; limit?: number; first_row?: number; master?: string; expected?: number; factors?: string;
 }
 export interface Branch { id: string; code: string; name: string }
 export type Status = "on_time" | "late" | "rejected" | "missing" | "pending";
