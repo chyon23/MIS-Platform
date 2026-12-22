@@ -83,5 +83,17 @@ An admin can limit a viewer to some branches (Setup > Users). That person then s
 - **Getting started** (top of Setup): eight steps from an empty company to the first automatic report (branches, report types, senders, each branch's file format, first accepted file, a second person who can approve, recipients, automatic run). Each ticks itself from the real data.
 - **Import from Excel**: many branches (admin or MIS officer) or users (admin) from one file, with a template. All or nothing with row numbers, like master data. Existing branches get the new name; existing users, and other companies' users, are never changed. New users' temporary passwords are shown once, as a CSV to download.
 
+## Demo companies
+
+`python -m app.seed_companies` (from backend/) builds three **fictional** companies with about two months of history, through the real pipeline (every file is stored, mapped, validated and audited; some are late, rejected and re-sent, or missing):
+
+| Company | Domain | What it shows |
+|---|---|---|
+| Shapla Supershop Ltd (Demo) | `shapla-demo.local` | 8 stores in 4 different file layouts (Excel with title rows, Bangla CSV with Bangla digits, POS export), daily sales, stock, head-office bank deposits and reconciliation, targets, KPIs and alerts, approved and sent reports, an area manager limited to the Dhaka stores |
+| Nodi Apparels Ltd (Demo) | `nodi-demo.local` | 3 factory units: line-wise production and department headcount (totals only), Friday off, a bad quality week at one unit |
+| Sobuj Distribution Ltd (Demo) | `sobuj-demo.local` | 4 depots sending Tally sales vouchers, duplicate vouchers refused, depot targets |
+
+Logins: `admin@`, `mis@`, `approver@` and the branch users of each domain, password `demo-pass-123` (or `DEMO_PASSWORD`). Admins and approvers set up two-step sign-in on first login. Never run it against a real customer database.
+
 ### What is left
 Everything in the roadmap through Phase 3 is built. What remains needs real customers: Phase 0 interviews and a pilot, testing with real branch files, a real TallyPrime, real SMTP/WhatsApp/Anthropic keys; Phase 4 (person-level attendance, enterprise security) only on demand.
