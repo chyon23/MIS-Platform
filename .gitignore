@@ -4,3 +4,4 @@ phase0/pilot_*.csv
 .env
 .venv/
 __pycache__/
+storage/

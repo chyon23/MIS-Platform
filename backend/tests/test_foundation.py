@@ -4,42 +4,23 @@ Needs the compose database running and ../.env filled in.
 """
 import os
 import unittest
-from urllib.parse import urlsplit, urlunsplit
 
 import psycopg2
 
-from app import db  # loads .env
-
-OWNER = os.environ["OWNER_DATABASE_URL"]
-TEST_DB = "mis_test"
-
-
-def _with_db(url: str, name: str) -> str:
-    parts = urlsplit(url)
-    return urlunsplit(parts._replace(path="/" + name))
+from tests.helpers import fresh_db, reset_pool
 
 
 def setUpModule():
-    admin = psycopg2.connect(_with_db(OWNER, "postgres"))
-    admin.autocommit = True
-    with admin.cursor() as cur:
-        cur.execute(f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)")
-        cur.execute(f"CREATE DATABASE {TEST_DB}")
-    admin.close()
-    global OWNER_TEST
-    OWNER_TEST = _with_db(OWNER, TEST_DB)
-    os.environ["DATABASE_URL"] = _with_db(os.environ["DATABASE_URL"], TEST_DB)
+    global OWNER_TEST, A, B
+    OWNER_TEST = fresh_db()
     from app import bootstrap
-    bootstrap.init(OWNER_TEST)
-    global A, B
     A = bootstrap.create_tenant(OWNER_TEST, "Company A", "admin@a.test", "password-a-123")
     B = bootstrap.create_tenant(OWNER_TEST, "Company B", "admin@b.test", "password-b-123")
     bootstrap.create_tenant(OWNER_TEST, "Company C", "admin@c.test", "password-c-123")
 
 
 def tearDownModule():
-    if db._pool:
-        db._pool.closeall()
+    reset_pool()
 
 
 class Foundation(unittest.TestCase):

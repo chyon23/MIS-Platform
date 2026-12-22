@@ -65,11 +65,49 @@ END $$;
 DROP TRIGGER IF EXISTS audit_chain ON audit_log;
 CREATE TRIGGER audit_chain BEFORE INSERT ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_chain();
 
+-- ---------- submission portal ----------
+-- Submitters belong to one branch; everyone else sees all branches of their tenant.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS branch_id uuid REFERENCES branches(id);
+-- Secret part of the branch's email-in address (inbox+<token>@domain).
+ALTER TABLE branches ADD COLUMN IF NOT EXISTS intake_token text NOT NULL UNIQUE
+    DEFAULT replace(gen_random_uuid()::text, '-', '');
+
+-- What every branch must send each day, and by when (local time of the report type's zone).
+CREATE TABLE IF NOT EXISTS report_types (
+    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    code       text NOT NULL CHECK (code ~ '^[a-z0-9_]{1,40}$'),
+    name       text NOT NULL,
+    cutoff     time NOT NULL,
+    timezone   text NOT NULL DEFAULT 'Asia/Dhaka',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, code)
+);
+
+-- Every received file, stored unchanged (by sha256). A later submission for the same
+-- branch/report/date replaces the earlier one on the status board; nothing is deleted.
+CREATE TABLE IF NOT EXISTS submissions (
+    id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id      uuid NOT NULL REFERENCES tenants(id),
+    branch_id      uuid NOT NULL REFERENCES branches(id),
+    report_type_id uuid NOT NULL REFERENCES report_types(id),
+    business_date  date NOT NULL,
+    original_name  text NOT NULL,
+    file_kind      text NOT NULL CHECK (file_kind IN ('xlsx','xls','csv')),
+    sha256         text NOT NULL,
+    size_bytes     integer NOT NULL,
+    channel        text NOT NULL CHECK (channel IN ('web','email')),
+    submitted_by   uuid REFERENCES users(id),
+    received_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS submissions_lookup_idx
+    ON submissions (tenant_id, report_type_id, business_date, branch_id, received_at DESC);
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -88,6 +126,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
       FROM users WHERE lower(email) = lower(p_email) AND is_active
 $$;
 
+-- Background jobs (reminders) loop over tenants; they get ids only, never names.
+CREATE OR REPLACE FUNCTION list_tenant_ids() RETURNS SETOF uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$ SELECT id FROM tenants $$;
+
+-- Email-in: the address token picks the branch, and the sender must be an active submitter of it.
+CREATE OR REPLACE FUNCTION intake_lookup(p_token text, p_sender text)
+RETURNS TABLE (tenant_id uuid, branch_id uuid, user_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT b.tenant_id, b.id, u.id
+      FROM branches b JOIN users u ON u.branch_id = b.id AND u.tenant_id = b.tenant_id
+     WHERE b.intake_token = p_token AND lower(u.email) = lower(p_sender)
+       AND u.is_active AND u.role = 'submitter'
+$$;
+
 -- App role: owns nothing, no BYPASSRLS, audit log is insert/select only.
 DO $$
 BEGIN
@@ -97,9 +149,14 @@ BEGIN
 END $$;
 GRANT USAGE ON SCHEMA public TO mis_app;
 -- no grant on tenants: the app never lists other companies
-GRANT SELECT, INSERT, UPDATE ON users, branches TO mis_app;
+GRANT SELECT, INSERT, UPDATE ON users, branches, report_types TO mis_app;
+GRANT SELECT, INSERT ON submissions TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM mis_app;
 GRANT USAGE ON SEQUENCE audit_log_id_seq TO mis_app;
 REVOKE ALL ON FUNCTION auth_lookup(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION auth_lookup(text) TO mis_app;
+REVOKE ALL ON FUNCTION list_tenant_ids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION list_tenant_ids() TO mis_app;
+REVOKE ALL ON FUNCTION intake_lookup(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION intake_lookup(text, text) TO mis_app;

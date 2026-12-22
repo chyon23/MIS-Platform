@@ -1,54 +1,15 @@
 """MIS Platform API: foundation (auth, MFA, roles, tenant-scoped branches, audit log)."""
-import re
-from typing import Literal
-
 import psycopg2
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from . import audit
+from . import audit, portal
 from .db import tx
-from .security import (hash_password, make_token, new_totp_secret, read_token, verify_password,
-                       verify_totp)
+from .deps import EMAIL, Role, User, current_user, require
+from .security import hash_password, make_token, new_totp_secret, verify_password, verify_totp
 
 app = FastAPI(title="MIS Platform API")
-
-Role = Literal["admin", "mis_officer", "approver", "submitter", "viewer"]
-MFA_ROLES = {"admin", "approver"}
-EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-
-class User(BaseModel):
-    id: str
-    tenant_id: str
-    email: str
-    role: Role
-    mfa: bool
-
-
-def current_user(authorization: str = Header(default="")) -> User:
-    claims = read_token(authorization.removeprefix("Bearer ").strip())
-    if not claims:
-        raise HTTPException(401, "Not signed in")
-    # Role and active flag come from the database, so changes apply immediately.
-    with tx(claims["tid"], claims["sub"]) as cur:
-        cur.execute("SELECT email, role FROM users WHERE id = %s AND is_active", (claims["sub"],))
-        row = cur.fetchone()
-    if not row:
-        raise HTTPException(401, "Not signed in")
-    return User(id=claims["sub"], tenant_id=claims["tid"], email=row["email"], role=row["role"],
-                mfa=claims["mfa"])
-
-
-def require(*roles: str):
-    def check(user: User = Depends(current_user)) -> User:
-        if user.role not in roles:
-            raise HTTPException(403, "Not allowed for your role")
-        if user.role in MFA_ROLES and not user.mfa:
-            raise HTTPException(403, "Two-factor authentication required: set it up at /auth/totp/setup")
-        return user
-    return check
-
+app.include_router(portal.router)
 
 # ---------- auth ----------
 
@@ -117,17 +78,25 @@ class UserIn(BaseModel):
     email: str
     password: str = Field(min_length=10)
     role: Role
+    branch_id: str | None = None  # required for submitters
 
 
 @app.post("/users", status_code=201)
 def create_user(body: UserIn, user: User = Depends(require("admin"))):
     if not EMAIL.match(body.email):
         raise HTTPException(422, "Invalid email")
+    if (body.role == "submitter") != (body.branch_id is not None):
+        raise HTTPException(422, "Submitters need a branch_id; other roles must not have one")
     try:
         with tx(user.tenant_id, user.id) as cur:
-            cur.execute("INSERT INTO users (tenant_id, email, password_hash, role) VALUES (%s, %s, %s, %s)"
-                        " RETURNING id", (user.tenant_id, body.email.lower(), hash_password(body.password),
-                                          body.role))
+            if body.branch_id:  # FK checks ignore RLS, so confirm the branch is ours
+                cur.execute("SELECT 1 FROM branches WHERE id = %s", (body.branch_id,))
+                if not cur.fetchone():
+                    raise HTTPException(422, "Unknown branch")
+            cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id)"
+                        " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                        (user.tenant_id, body.email.lower(), hash_password(body.password), body.role,
+                         body.branch_id))
             new_id = cur.fetchone()["id"]
             audit.record(cur, user.tenant_id, user.id, "user.created", f"user:{new_id}", {"role": body.role})
     except psycopg2.errors.UniqueViolation:
@@ -145,8 +114,13 @@ class BranchIn(BaseModel):
 @app.get("/branches")
 def list_branches(user: User = Depends(current_user)):
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT id, code, name FROM branches ORDER BY code")
-        return cur.fetchall()
+        cur.execute("SELECT id, code, name, intake_token FROM branches"
+                    " WHERE %s::uuid IS NULL OR id = %s::uuid ORDER BY code", (user.branch_id, user.branch_id))
+        rows = cur.fetchall()
+    if user.role not in ("admin", "mis_officer"):
+        for r in rows:
+            r.pop("intake_token")
+    return rows
 
 
 @app.post("/branches", status_code=201)
