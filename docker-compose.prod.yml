@@ -1,0 +1,80 @@
+# Production / pilot deployment. Create secrets first:  python deploy/make_env.py
+# Start:  docker compose -f docker-compose.prod.yml up -d --build
+name: mis-prod
+
+x-backend: &backend
+  build: ./backend
+  image: mis-backend
+  restart: unless-stopped
+  env_file: .env.prod                 # app-level settings and the non-owner database login
+  volumes:
+    - storage:/data/storage
+    - backups:/data/backups
+    - anchors:/data/anchors
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    restart: unless-stopped
+    env_file: .env.owner
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # no published port: only the containers below can reach the database
+
+  migrate:                            # applies the schema and the app role's password, then exits
+    <<: *backend
+    env_file: [.env.prod, .env.owner]
+    command: ["python", "-m", "app.bootstrap", "init"]
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:                                # runs as the non-owner role: row-level security always applies
+    <<: *backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2",
+              "--proxy-headers", "--forwarded-allow-ips", "*"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      pdf: { condition: service_started }
+
+  scheduler:                          # reminders, email-in, KPI alerts, audit anchors, backups, restore tests
+    <<: *backend
+    env_file: [.env.prod, .env.owner]  # backups need the owner login
+    environment:
+      BACKUP_PG_CONTAINER: ""          # use the pg_dump inside this image
+    command: ["python", "-m", "app.scheduler"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  pdf:
+    build: ./pdf-renderer
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      XDG_CACHE_HOME: /tmp
+
+  web:                                # the only service reachable from outside
+    build: ./frontend
+    restart: unless-stopped
+    env_file: .env.prod                # SITE_ADDRESS
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  storage:
+  backups:
+  anchors:
+  caddy_data:
+  caddy_config:

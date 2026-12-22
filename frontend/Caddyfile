@@ -1,0 +1,24 @@
+# SITE_ADDRESS examples:  ":80" (plain HTTP on a LAN)  |  "mis.company.com" (automatic HTTPS, needs ports 80+443)
+#                          "https://mis.office.lan" with "tls internal" below (HTTPS with Caddy's own CA on a LAN)
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+	request_body {
+		max_size 12MB
+	}
+
+	handle_path /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+		header {
+			Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		}
+	}
+}

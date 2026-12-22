@@ -7,3 +7,5 @@ __pycache__/
 storage/
 anchors/
 backups/
+.env.prod
+.env.owner

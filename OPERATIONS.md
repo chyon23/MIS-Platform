@@ -15,7 +15,8 @@ How to run MIS Platform safely for a design partner. Commands run from `backend/
 | Backup | `python -m app.backup create` | nightly | encrypted database dump + all raw files |
 | Restore test | `python -m app.backup restore-test` | monthly, and after every upgrade | proves the backup can be restored; result appended to `backups/restore-tests.jsonl` |
 
-On Windows, create each with Task Scheduler ("Start a program": the venv's `python.exe`, arguments as above,
+With the production compose (DEPLOY.md) the `scheduler` container runs all of these itself; the table is for
+running without it. On Windows, create each with Task Scheduler ("Start a program": the venv's `python.exe`, arguments as above,
 "Start in": the `backend` folder). On Linux use cron. A failed job should alert someone: check exit codes.
 
 ## 2. Backups: rules that matter

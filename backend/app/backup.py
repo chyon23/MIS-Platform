@@ -47,9 +47,14 @@ def _pg(tool: str, args: list[str], stdin: bytes | None = None) -> bytes:
     """Run pg_dump / pg_restore inside the database container (no Postgres client needed on the host).
     Set BACKUP_PG_CONTAINER to '' to use a locally installed client instead."""
     container = os.environ.get("BACKUP_PG_CONTAINER", "mis-platform-db-1")
-    user = os.environ["POSTGRES_USER"]
-    cmd = (["docker", "exec", "-i", container, tool, "-U", user] if container else [tool, "-U", user]) + args
-    done = subprocess.run(cmd, input=stdin, capture_output=True, timeout=3600)
+    if container:
+        cmd, env = ["docker", "exec", "-i", container, tool, "-U", os.environ["POSTGRES_USER"]] + args, None
+    else:  # local client (e.g. inside the scheduler container): connection details from the owner URL, via env
+        u = urlsplit(os.environ["OWNER_DATABASE_URL"])
+        cmd = [tool] + args
+        env = {**os.environ, "PGHOST": u.hostname or "localhost", "PGPORT": str(u.port or 5432),
+               "PGUSER": u.username or "", "PGPASSWORD": u.password or ""}
+    done = subprocess.run(cmd, input=stdin, capture_output=True, timeout=3600, env=env)
     if done.returncode != 0:
         raise RuntimeError(f"{tool} failed: {done.stderr.decode(errors='replace')[:500]}")
     return done.stdout
