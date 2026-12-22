@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, clearToken, getToken, Me, ReportType } from "./api";
 import { Login, MfaSetup } from "./Auth";
 import { Masters } from "./Masters";
+import { Reports } from "./Reports";
 import { Lang, LangContext, STRINGS } from "./i18n";
 import { StatusBoard } from "./StatusBoard";
 import { Upload } from "./Upload";
@@ -12,7 +13,7 @@ export default function App() {
   const [lang, setLang] = useState<Lang>((localStorage.getItem("mis_lang") as Lang) ?? "bn");
   const [me, setMe] = useState<Me | null>(null);
   const [reportTypes, setReportTypes] = useState<ReportType[]>([]);
-  const [tab, setTab] = useState<"board" | "upload" | "masters">("board");
+  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports">("board");
   const [checked, setChecked] = useState(false);
   const t = STRINGS[lang];
 
@@ -50,6 +51,7 @@ export default function App() {
   const signOut = () => {
     clearToken();
     setMe(null);
+    setTab("board"); // the next person starts on their own default page
   };
 
   let body;
@@ -59,17 +61,21 @@ export default function App() {
   else if (me.role === "submitter") body = <Upload me={me} reportTypes={reportTypes} />;
   else {
     const canUpload = me.role === "admin" || me.role === "mis_officer";
+    const canReports = canUpload || me.role === "approver";
+    const tabs = [["board", t.tabBoard, true], ["upload", t.tabUpload, canUpload], ["masters", t.tabMasters, canUpload],
+                  ["reports", t.tabReports, canReports]] as const;
     body = (
       <>
-        {canUpload && (
+        {canReports && (
           <nav className="tabs" aria-label="sections">
-            <button className={tab === "board" ? "active" : ""} onClick={() => setTab("board")}>{t.tabBoard}</button>
-            <button className={tab === "upload" ? "active" : ""} onClick={() => setTab("upload")}>{t.tabUpload}</button>
-            <button className={tab === "masters" ? "active" : ""} onClick={() => setTab("masters")}>{t.tabMasters}</button>
+            {tabs.filter(([, , ok]) => ok).map(([key, label]) => (
+              <button key={key} className={tab === key ? "active" : ""} onClick={() => setTab(key)}>{label}</button>
+            ))}
           </nav>
         )}
         {tab === "upload" && canUpload ? <Upload me={me} reportTypes={reportTypes} />
           : tab === "masters" && canUpload ? <Masters />
+          : tab === "reports" && canReports ? <Reports me={me} reportTypes={reportTypes} />
           : <StatusBoard me={me} reportTypes={reportTypes} />}
       </>
     );

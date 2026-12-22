@@ -1,0 +1,193 @@
+"""Report workflow: generate -> pending_approval -> approved | rejected -> distributed.
+
+Controls (maker-checker):
+- the person who generated a report can never approve it;
+- approval names the exact file (sha256) the approver reviewed; a different file cannot be approved;
+- only approved reports can be sent, only to the report type's recipient list;
+- regenerating supersedes a pending run; approved and sent runs are never changed.
+"""
+import datetime as dt
+import json
+import re
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from . import audit
+from .db import tx
+from .deps import EMAIL, User, require
+from .files import load, store
+from .masters import XLSX
+from .notify import send_email
+from .portal import STAFF, as_uuid
+from .reports import flash_xlsx, sales_flash
+
+router = APIRouter(prefix="/reports")
+REVIEWERS = ("admin", "mis_officer", "approver")
+APPROVERS = ("admin", "approver")
+RUN_COLUMNS = ("r.id, rt.code AS report_type, r.template, r.business_date, r.version, r.status, r.sha256, r.summary,"
+               " r.generated_at, g.email AS generated_by, r.decided_at, d.email AS decided_by, r.decision_note,"
+               " r.distributed_at, r.recipients")
+RUN_FROM = (" FROM report_runs r JOIN report_types rt ON rt.id = r.report_type_id"
+            " JOIN users g ON g.id = r.generated_by LEFT JOIN users d ON d.id = r.decided_by")
+
+
+def _run(cur, run_id: str, lock: bool = False) -> dict:
+    cur.execute("SELECT r.*, rt.code AS report_code, rt.name AS report_name FROM report_runs r"
+                " JOIN report_types rt ON rt.id = r.report_type_id WHERE r.id = %s" + (" FOR UPDATE OF r" if lock else ""),
+                (as_uuid(run_id, "report"),))
+    run = cur.fetchone()
+    if not run:
+        raise HTTPException(404, "Not found")
+    return run
+
+
+class GenerateIn(BaseModel):
+    report_type: str
+    business_date: dt.date
+    amount_field: str = "amount"
+
+
+@router.post("/runs", status_code=201)
+def generate(body: GenerateIn, user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        try:
+            result = sales_flash(cur, body.report_type, body.business_date, body.amount_field)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        cur.execute("SELECT id FROM report_types WHERE code = %s", (body.report_type,))
+        rt_id = cur.fetchone()["id"]
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{rt_id}:{body.business_date}",))
+        cur.execute("SELECT coalesce(max(version), 0) + 1 AS v FROM report_runs"
+                    " WHERE report_type_id = %s AND business_date = %s", (rt_id, body.business_date))
+        version = cur.fetchone()["v"]
+        now = dt.datetime.now(dt.timezone.utc)
+        data = flash_xlsx(result["summary"], result["inputs"], version, now)
+        digest = store(user.tenant_id, data)
+        cur.execute("UPDATE report_runs SET status = 'superseded' WHERE report_type_id = %s AND business_date = %s"
+                    " AND status = 'pending_approval'", (rt_id, body.business_date))
+        cur.execute("INSERT INTO report_runs (tenant_id, template, report_type_id, business_date, version, sha256,"
+                    " summary, inputs, generated_by, generated_at) VALUES (%s, 'sales_flash', %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " RETURNING id", (user.tenant_id, rt_id, body.business_date, version, digest,
+                                      json.dumps(result["summary"]), json.dumps(result["inputs"]), user.id, now))
+        run_id = cur.fetchone()["id"]
+        audit.record(cur, user.tenant_id, user.id, "report.generated", f"report_run:{run_id}",
+                     {"report_type": body.report_type, "date": str(body.business_date), "version": version,
+                      "sha256": digest, "inputs": len(result["inputs"])})
+    return {"id": str(run_id), "version": version, "sha256": digest, "status": "pending_approval"}
+
+
+@router.get("/runs")
+def list_runs(report_type: str, business_date: dt.date, user: User = Depends(require(*REVIEWERS))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute(f"SELECT {RUN_COLUMNS}{RUN_FROM} WHERE rt.code = %s AND r.business_date = %s ORDER BY r.version DESC",
+                    (report_type, business_date))
+        return cur.fetchall()
+
+
+@router.get("/runs/{run_id}/file")
+def run_file(run_id: str, user: User = Depends(require(*REVIEWERS))):
+    with tx(user.tenant_id, user.id) as cur:
+        run = _run(cur, run_id)
+        audit.record(cur, user.tenant_id, user.id, "report.downloaded", f"report_run:{run['id']}")
+    name = f"{run['report_code']}_{run['business_date']}_v{run['version']}.xlsx"
+    return Response(load(user.tenant_id, run["sha256"]), media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-SHA256": run["sha256"]})
+
+
+class ApproveIn(BaseModel):
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    note: str | None = Field(None, max_length=500)
+
+
+class RejectIn(BaseModel):
+    note: str = Field(min_length=3, max_length=500)
+
+
+def _decide(run_id: str, user: User, approve: bool, sha256: str | None, note: str | None) -> dict:
+    with tx(user.tenant_id, user.id) as cur:
+        run = _run(cur, run_id, lock=True)
+        if run["status"] != "pending_approval":
+            raise HTTPException(409, f"This report is {run['status'].replace('_', ' ')}, not waiting for approval")
+        if str(run["generated_by"]) == user.id:
+            raise HTTPException(403, "You generated this report, so someone else must approve it")
+        if approve and sha256 != run["sha256"]:
+            raise HTTPException(409, "The file you reviewed is not this report's file; download it again")
+        status = "approved" if approve else "rejected"
+        cur.execute("UPDATE report_runs SET status = %s, decided_by = %s, decided_at = now(), decision_note = %s"
+                    " WHERE id = %s", (status, user.id, note, run["id"]))
+        audit.record(cur, user.tenant_id, user.id, f"report.{status}", f"report_run:{run['id']}",
+                     {"sha256": run["sha256"], "note": note})
+    return {"id": str(run["id"]), "status": status}
+
+
+@router.post("/runs/{run_id}/approve")
+def approve(run_id: str, body: ApproveIn, user: User = Depends(require(*APPROVERS))):
+    return _decide(run_id, user, True, body.sha256, body.note)
+
+
+@router.post("/runs/{run_id}/reject")
+def reject(run_id: str, body: RejectIn, user: User = Depends(require(*APPROVERS))):
+    return _decide(run_id, user, False, None, body.note)
+
+
+@router.post("/runs/{run_id}/distribute")
+def distribute(run_id: str, user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        run = _run(cur, run_id, lock=True)
+        if run["status"] != "approved":
+            raise HTTPException(409, "Only approved reports can be sent")
+        cur.execute("SELECT email FROM report_recipients WHERE report_type_id = %s ORDER BY email", (run["report_type_id"],))
+        to = [r["email"] for r in cur.fetchall()]
+        if not to:
+            raise HTTPException(422, "No recipients set for this report")
+        cur.execute("SELECT 1 FROM report_runs WHERE report_type_id = %s AND business_date = %s AND status = 'distributed'",
+                    (run["report_type_id"], run["business_date"]))
+        revised = cur.fetchone() is not None
+        s = run["summary"]
+        subject = f"{'REVISED: ' if revised else ''}{run['report_name']} {run['business_date']} (v{run['version']})"
+        body = (f"{s['title']} for {s['business_date']}.\n"
+                f"Branches reported today: {s['branches_reported']} of {s['branches_total']}.\n"
+                f"Today: {s['total']['today']}   MTD: {s['total']['mtd']}   "
+                f"Achievement: {s['total']['achievement_pct'] or '—'}%\n\n"
+                f"Approved by a second person. File SHA-256: {run['sha256']}\n")
+        name = f"{run['report_code']}_{run['business_date']}_v{run['version']}.xlsx"
+        # Sent inside the transaction: if sending fails, the run stays "approved" and can be retried.
+        delivered = send_email(to, subject, body, [(name, load(user.tenant_id, run["sha256"]), XLSX)])
+        cur.execute("UPDATE report_runs SET status = 'distributed', distributed_at = now(), recipients = %s WHERE id = %s",
+                    (to, run["id"]))
+        audit.record(cur, user.tenant_id, user.id, "report.distributed", f"report_run:{run['id']}",
+                     {"to": to, "revised": revised, "delivered": delivered, "sha256": run["sha256"]})
+    return {"id": str(run["id"]), "status": "distributed", "to": to, "revised": revised, "delivered": delivered}
+
+
+class RecipientsIn(BaseModel):
+    emails: list[str] = Field(max_length=100)
+
+
+@router.get("/recipients/{report_type}")
+def get_recipients(report_type: str, user: User = Depends(require(*REVIEWERS))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT r.email FROM report_recipients r JOIN report_types rt ON rt.id = r.report_type_id"
+                    " WHERE rt.code = %s ORDER BY r.email", (report_type,))
+        return [r["email"] for r in cur.fetchall()]
+
+
+@router.put("/recipients/{report_type}")
+def set_recipients(report_type: str, body: RecipientsIn, user: User = Depends(require("admin"))):
+    emails = sorted({e.strip().lower() for e in body.emails if e.strip()})
+    bad = [e for e in emails if not EMAIL.match(e) or re.search(r"[\r\n,;]", e)]
+    if bad:
+        raise HTTPException(422, f"Invalid email: {', '.join(bad)}")
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT id FROM report_types WHERE code = %s", (report_type,))
+        rt = cur.fetchone()
+        if not rt:
+            raise HTTPException(404, "Unknown report type")
+        cur.execute("DELETE FROM report_recipients WHERE report_type_id = %s", (rt["id"],))
+        for e in emails:
+            cur.execute("INSERT INTO report_recipients (tenant_id, report_type_id, email) VALUES (%s, %s, %s)",
+                        (user.tenant_id, rt["id"], e))
+        audit.record(cur, user.tenant_id, user.id, "report.recipients_set", f"report_type:{report_type}", {"emails": emails})
+    return emails

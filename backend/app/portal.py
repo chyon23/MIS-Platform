@@ -23,7 +23,7 @@ def as_uuid(value: str, what: str) -> str:
     try:
         return str(uuid.UUID(value))
     except (ValueError, TypeError):
-        raise HTTPException(404 if what == "submission" else 422, f"Unknown {what}")
+        raise HTTPException(404 if what in ("submission", "report") else 422, f"Unknown {what}")
 
 
 # ---------- shared by web upload and email-in ----------

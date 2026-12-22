@@ -110,3 +110,8 @@ tr.rejected td:first-child { box-shadow: inset 3px 0 0 var(--missing); }
 .preview tr { cursor: pointer; }
 .preview tr.above td { color: #9aa3ab; }
 .preview tr.header-row td { background: #e3f0f1; font-weight: 700; }
+
+.row.actions { align-items: center; margin-top: 0.75rem; }
+.row.actions input { flex: 1 1 200px; }
+textarea { font: inherit; width: 100%; padding: 0.55rem 0.65rem; border: 1px solid #c3cad1; border-radius: 6px; margin-bottom: 0.75rem; }
+.tabs { flex-wrap: wrap; }

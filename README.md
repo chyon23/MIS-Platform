@@ -31,6 +31,8 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **Master data (done):** products (SKUs) and monthly branch targets uploaded from Excel/CSV with a downloadable template. A file is saved only when it has no errors; rows are added or updated, never deleted, and columns left out of a file keep their values. Report fields can require a known SKU (`"lookup": "sku"`), and report types can carry a qty × price = amount rule (a warning by default, since discounts are common). Master data tab in the UI.
 
+- **WP4 reports and approval (Excel done, PDF pending):** daily sales flash per branch: today, month to date, days reported, monthly target, pro-rata MTD target, achievement %. Decimal arithmetic; a branch without an accepted file shows MISSING or NOT ACCEPTED, never 0. Excel output with a Sources sheet (file, sha256, mapping version for every figure). Maker-checker approval: the maker can never approve, approval names the exact file hash, regenerating supersedes a pending version. Only approved reports can be emailed, only to the report type's recipient list; a later correction is sent as REVISED. Reports tab for MIS and approvers.
+
 ### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
-4. Excel/PDF reports, approval state machine, email distribution
+4. PDF output (needs a Bangla-capable renderer, see below), stock position template
 5. Upload hardening, backups, pilot onboarding

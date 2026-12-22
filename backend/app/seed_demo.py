@@ -4,6 +4,7 @@ Demo logins (password for all: DEMO_PASSWORD, default below):
     admin@demo.local (admin, asks to set up two-step sign-in on first login)
     mis@demo.local   (MIS officer)
     d01@demo.local   (submitter for branch D01)
+    appr@demo.local  (approver, asks to set up two-step sign-in on first login)
 """
 import datetime as dt
 import io
@@ -65,10 +66,24 @@ def seed(owner_url: str) -> None:
         cur.execute("UPDATE report_types SET fields = %s, key_fields = '{sku}' WHERE code = 'daily_sales'",
                     (json.dumps(FIELDS),))
         cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id) VALUES"
-                    " (%s, 'mis@demo.local', %s, 'mis_officer', NULL), (%s, 'd01@demo.local', %s, 'submitter', %s)",
-                    (tenant_id, hash_password(PASSWORD), tenant_id, hash_password(PASSWORD), ids["D01"]))
+                    " (%s, 'mis@demo.local', %s, 'mis_officer', NULL), (%s, 'd01@demo.local', %s, 'submitter', %s),"
+                    " (%s, 'appr@demo.local', %s, 'approver', NULL)",
+                    (tenant_id, hash_password(PASSWORD), tenant_id, hash_password(PASSWORD), ids["D01"],
+                     tenant_id, hash_password(PASSWORD)))
+        # This month's targets, and saved formats for the three branches that send files.
+        for code, amount in (("D01", 900000), ("D02", 1200000), ("D03", 750000), ("D05", 600000)):
+            cur.execute("INSERT INTO targets (tenant_id, branch_id, month, amount)"
+                        " VALUES (%s, %s, date_trunc('month', now() AT TIME ZONE 'Asia/Dhaka')::date, %s)",
+                        (tenant_id, ids[code], amount))
+        for code, sheet, header_row, cols in (
+                ("D02", "Sales", 3, {"sku": "Item Code", "qty": "Qty", "amount": "Amount"}),
+                ("D03", None, 1, {"sku": "Code", "qty": "পরিমাণ", "amount": "টাকা"}),
+                ("D05", "Sales", 3, {"sku": "SKU", "qty": "Units", "amount": "Sales (Tk)"})):
+            cur.execute("INSERT INTO mappings (tenant_id, branch_id, report_type_id, version, sheet, header_row, columns)"
+                        " VALUES (%s, %s, %s, 1, %s, %s, %s)",
+                        (tenant_id, ids[code], rt["daily_sales"], sheet, header_row, json.dumps(cols)))
         # Today's daily_sales: three branches sent files, each in its own layout; D01 and D04 are missing.
-        # No mappings exist yet, so all three wait for MIS to set up the format.
+        # D02 and D03 are accepted; D05 has a negative quantity, so it is rejected.
         files = {
             "D02": ("09:20", "xlsx", demo_xlsx(["Item Code", "Qty", "Amount"], [["A100", 3, 450], ["B200", 1, 1200]])),
             "D03": ("11:05", "csv", "Code,পরিমাণ,টাকা\nA100,২,৩০০\nC300,1,\"1,250\"\n".encode()),

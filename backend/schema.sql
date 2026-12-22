@@ -166,11 +166,43 @@ CREATE TABLE IF NOT EXISTS targets (
 -- Cross-field checks per report type, e.g. [{"type":"product","fields":["qty","price"],"equals":"amount"}]
 ALTER TABLE report_types ADD COLUMN IF NOT EXISTS rules jsonb NOT NULL DEFAULT '[]'::jsonb;
 
+-- ---------- reports, approval, distribution ----------
+-- One generated report file. Never edited: regenerating creates a new run, approval is bound to the file hash.
+CREATE TABLE IF NOT EXISTS report_runs (
+    id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id      uuid NOT NULL REFERENCES tenants(id),
+    template       text NOT NULL CHECK (template IN ('sales_flash')),
+    report_type_id uuid NOT NULL REFERENCES report_types(id),
+    business_date  date NOT NULL,
+    version        integer NOT NULL,
+    status         text NOT NULL DEFAULT 'pending_approval'
+        CHECK (status IN ('pending_approval','approved','rejected','superseded','distributed')),
+    sha256         text NOT NULL,
+    summary        jsonb NOT NULL,          -- the numbers in the file, for on-screen review
+    inputs         jsonb NOT NULL,          -- lineage: which submissions, files and mapping versions were used
+    generated_by   uuid NOT NULL REFERENCES users(id),
+    generated_at   timestamptz NOT NULL DEFAULT now(),
+    decided_by     uuid REFERENCES users(id),
+    decided_at     timestamptz,
+    decision_note  text,
+    distributed_at timestamptz,
+    recipients     text[],
+    UNIQUE (tenant_id, report_type_id, business_date, version)
+);
+
+-- Who receives a report type's approved reports.
+CREATE TABLE IF NOT EXISTS report_recipients (
+    tenant_id      uuid NOT NULL REFERENCES tenants(id),
+    report_type_id uuid NOT NULL REFERENCES report_types(id),
+    email          text NOT NULL,
+    PRIMARY KEY (tenant_id, report_type_id, email)
+);
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows','skus','targets','report_runs','report_recipients'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -218,6 +250,10 @@ GRANT SELECT, INSERT ON submissions, mappings TO mis_app;
 GRANT UPDATE (processing, mapping_id, issues, processed_at) ON submissions TO mis_app;
 GRANT SELECT, INSERT, DELETE ON submission_rows TO mis_app;
 GRANT SELECT, INSERT, UPDATE ON skus, targets TO mis_app;
+GRANT SELECT, INSERT ON report_runs TO mis_app;
+-- the file, numbers and lineage of a run never change; only its workflow columns do
+GRANT UPDATE (status, decided_by, decided_at, decision_note, distributed_at, recipients) ON report_runs TO mis_app;
+GRANT SELECT, INSERT, DELETE ON report_recipients TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM mis_app;
 GRANT USAGE ON SEQUENCE audit_log_id_seq TO mis_app;
