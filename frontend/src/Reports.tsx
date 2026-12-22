@@ -9,7 +9,8 @@ interface FlashRow {
   achievement_pct: string | null;
 }
 interface Run {
-  id: string; version: number; status: RunStatus; sha256: string; generated_at: string; generated_by: string;
+  id: string; version: number; status: RunStatus; sha256: string; pdf_sha256: string | null; generated_at: string;
+  generated_by: string;
   decided_at: string | null; decided_by: string | null; decision_note: string | null; distributed_at: string | null;
   recipients: string[] | null;
   summary: { branches_reported: number; branches_total: number; rows: FlashRow[];
@@ -145,6 +146,12 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
                       onClick={() => download(`/reports/runs/${run.id}/file`, `report_v${run.version}.xlsx`)}>
                 {t.downloadExcel}
               </button>
+              {run.pdf_sha256 && (
+                <button type="button" className="secondary"
+                        onClick={() => download(`/reports/runs/${run.id}/pdf`, `report_v${run.version}.pdf`)}>
+                  {t.downloadPdf}
+                </button>
+              )}
               {canApprove && run.status === "pending_approval" && !mine && (
                 <>
                   <input aria-label={t.note} placeholder={t.note} value={note} onChange={(e) => setNote(e.target.value)} />

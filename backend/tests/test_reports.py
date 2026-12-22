@@ -1,8 +1,14 @@
 """Sales flash numbers, Excel content, and the maker-checker workflow up to distribution."""
+import datetime as dt
 import io
 import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+import httpx
 
 from python_calamine import CalamineWorkbook
 
@@ -12,10 +18,32 @@ DAY, PREV = "2026-12-10", "2026-12-09"
 FIELDS = [{"name": "sku", "type": "text", "required": True}, {"name": "amount", "type": "number", "required": True}]
 
 
+REAL_RENDERER = os.environ.get("PDF_RENDERER_URL")
+SEEN_HTML = []
+
+
+class StubRenderer(BaseHTTPRequestHandler):
+    """Stands in for the WeasyPrint container so these tests run without Docker."""
+
+    def do_POST(self):
+        SEEN_HTML.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        body = b"%PDF-1.7 stub"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
 def setUpModule():
-    global STORAGE
+    global STORAGE, STUB
     STORAGE = tempfile.TemporaryDirectory()
     os.environ["STORAGE_DIR"] = STORAGE.name
+    STUB = ThreadingHTTPServer(("127.0.0.1", 0), StubRenderer)
+    threading.Thread(target=STUB.serve_forever, daemon=True).start()
+    os.environ["PDF_RENDERER_URL"] = f"http://127.0.0.1:{STUB.server_port}"
     owner = fresh_db()
     from app import bootstrap
     bootstrap.create_tenant(owner, "Reports R", "admin@r.test", "password-r-123")
@@ -24,6 +52,7 @@ def setUpModule():
 
 def tearDownModule():
     reset_pool()
+    STUB.shutdown()
     STORAGE.cleanup()
 
 
@@ -38,8 +67,8 @@ class Reports(unittest.TestCase):
         cls.admin = cls.mfa("admin@r.test", "password-r-123")
         cls.other = cls.mfa("admin@s.test", "password-s-123")
         cls.b = {}
-        for code in ("R1", "R2", "R3"):
-            cls.b[code] = c.post("/branches", headers=cls.admin, json={"code": code, "name": f"Branch {code}"}).json()["id"]
+        for code, name in (("R1", "Branch R1"), ("R2", "<script>alert(1)</script>"), ("R3", "মিরপুর")):
+            cls.b[code] = c.post("/branches", headers=cls.admin, json={"code": code, "name": name}).json()["id"]
         c.post("/report-types", headers=cls.admin, json={"code": "sales", "name": "Daily sales", "cutoff": "10:00",
                                                          "fields": FIELDS, "key_fields": ["sku"]})
         for role, email in (("mis_officer", "mis@r.test"), ("approver", "appr@r.test"), ("viewer", "view@r.test")):
@@ -105,6 +134,35 @@ class Reports(unittest.TestCase):
         sources = wb.get_sheet_by_name("Sources").to_python()
         self.assertEqual(len(sources) - 1, 3)  # R1 x2 and R2's earlier day; R2's rejected file is not a source
 
+    def test_1b_pdf(self):
+        run = self.generate()
+        self.assertTrue(run["pdf_sha256"])
+        html_sent = SEEN_HTML[-1]
+        self.assertIn("&lt;script&gt;", html_sent)  # branch names are escaped, never markup
+        self.assertNotIn("<script>", html_sent)
+        self.assertIn("মিরপুর", html_sent)
+        self.assertIn("MISSING", html_sent)
+        pdf = self.c.get(f"/reports/runs/{run['id']}/pdf", headers=self.appr)
+        self.assertEqual((pdf.status_code, pdf.content), (200, b"%PDF-1.7 stub"))
+        before = len(self.runs().json())
+        with mock.patch.dict(os.environ, {"PDF_RENDERER_URL": "http://127.0.0.1:9"}):  # nothing listens there
+            r = self.c.post("/reports/runs", headers=self.mis, json={"report_type": "sales", "business_date": DAY})
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(len(self.runs().json()), before)  # no half-made run
+
+    @unittest.skipUnless(REAL_RENDERER, "PDF renderer container not configured")
+    def test_1c_real_weasyprint(self):
+        from app.reports import flash_html, render_pdf
+        run = next(r for r in self.runs().json())
+        try:
+            httpx.get(f"{REAL_RENDERER}/health", timeout=3)
+        except httpx.HTTPError:
+            self.skipTest("PDF renderer container not running")
+        with mock.patch.dict(os.environ, {"PDF_RENDERER_URL": REAL_RENDERER}):
+            pdf = render_pdf(flash_html(run["summary"], [], 1, dt.datetime.now(dt.timezone.utc), "0" * 64))
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        self.assertGreater(len(pdf), 5000)
+
     def test_2_maker_checker_and_distribution(self):
         run = self.generate(self.admin)
         self.assertEqual(self.c.post(f"/reports/runs/{run['id']}/approve", headers=self.admin,
@@ -120,7 +178,10 @@ class Reports(unittest.TestCase):
         self.assertEqual(self.c.put("/reports/recipients/sales", headers=self.admin,
                                     json={"emails": ["boss@r.test\nBcc: x@y.z"]}).status_code, 422)
         self.c.put("/reports/recipients/sales", headers=self.admin, json={"emails": ["Boss@R.test", "cfo@r.test"]})
-        sent = self.c.post(f"/reports/runs/{run['id']}/distribute", headers=self.mis).json()
+        with mock.patch("app.report_runs.send_email", return_value=False) as send:
+            sent = self.c.post(f"/reports/runs/{run['id']}/distribute", headers=self.mis).json()
+        names = [a[0] for a in send.call_args.args[3]]
+        self.assertEqual([n.rsplit(".", 1)[1] for n in names], ["pdf", "xlsx"])
         self.assertEqual((sent["status"], sent["to"], sent["revised"]), ("distributed", ["boss@r.test", "cfo@r.test"], False))
         self.assertEqual(self.c.post(f"/reports/runs/{run['id']}/distribute", headers=self.mis).status_code, 409)  # once
 

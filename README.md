@@ -13,7 +13,7 @@ Current stage: research (see `research/`). No application code yet.
 ### Run locally (Windows, PowerShell)
 ```powershell
 Copy-Item .env.example .env        # then change every value
-docker compose up -d               # Postgres on port 5433
+docker compose up -d               # Postgres on port 5433, PDF renderer on 127.0.0.1:5005
 python -m venv .venv; .venv\Scripts\python -m pip install -r backend\requirements.txt
 cd backend
 ..\.venv\Scripts\python -m app.bootstrap init
@@ -31,8 +31,8 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **Master data (done):** products (SKUs) and monthly branch targets uploaded from Excel/CSV with a downloadable template. A file is saved only when it has no errors; rows are added or updated, never deleted, and columns left out of a file keep their values. Report fields can require a known SKU (`"lookup": "sku"`), and report types can carry a qty × price = amount rule (a warning by default, since discounts are common). Master data tab in the UI.
 
-- **WP4 reports and approval (Excel done, PDF pending):** daily sales flash per branch: today, month to date, days reported, monthly target, pro-rata MTD target, achievement %. Decimal arithmetic; a branch without an accepted file shows MISSING or NOT ACCEPTED, never 0. Excel output with a Sources sheet (file, sha256, mapping version for every figure). Maker-checker approval: the maker can never approve, approval names the exact file hash, regenerating supersedes a pending version. Only approved reports can be emailed, only to the report type's recipient list; a later correction is sent as REVISED. Reports tab for MIS and approvers.
+- **WP4 reports and approval (done):** daily sales flash per branch: today, month to date, days reported, monthly target, pro-rata MTD target, achievement %. Decimal arithmetic; a branch without an accepted file shows MISSING or NOT ACCEPTED, never 0. Excel and PDF output, each with the sources (file, sha256, mapping version) behind every figure. PDFs are rendered by WeasyPrint in its own container (`pdf` in docker-compose), which shapes Bangla correctly and is not allowed to fetch any URL; leave `PDF_RENDERER_URL` empty for Excel only. Maker-checker approval: the maker can never approve, approval names the exact file hash, regenerating supersedes a pending version. Only approved reports can be emailed, only to the report type's recipient list; a later correction is sent as REVISED. Reports tab for MIS and approvers.
 
 ### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
-4. PDF output (needs a renderer that shapes Bangla text: WeasyPrint in a Linux container, or fpdf2 + HarfBuzz; decision pending), stock position template
+4. Stock position report template
 5. Upload hardening, backups, pilot onboarding

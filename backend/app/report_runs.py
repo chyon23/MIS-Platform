@@ -21,12 +21,13 @@ from .files import load, store
 from .masters import XLSX
 from .notify import send_email
 from .portal import STAFF, as_uuid
-from .reports import flash_xlsx, sales_flash
+from .reports import RendererUnavailable, flash_html, flash_xlsx, render_pdf, sales_flash
 
 router = APIRouter(prefix="/reports")
 REVIEWERS = ("admin", "mis_officer", "approver")
 APPROVERS = ("admin", "approver")
-RUN_COLUMNS = ("r.id, rt.code AS report_type, r.template, r.business_date, r.version, r.status, r.sha256, r.summary,"
+RUN_COLUMNS = ("r.id, rt.code AS report_type, r.template, r.business_date, r.version, r.status, r.sha256, r.pdf_sha256,"
+               " r.summary,"
                " r.generated_at, g.email AS generated_by, r.decided_at, d.email AS decided_by, r.decision_note,"
                " r.distributed_at, r.recipients")
 RUN_FROM = (" FROM report_runs r JOIN report_types rt ON rt.id = r.report_type_id"
@@ -65,17 +66,24 @@ def generate(body: GenerateIn, user: User = Depends(require(*STAFF))):
         now = dt.datetime.now(dt.timezone.utc)
         data = flash_xlsx(result["summary"], result["inputs"], version, now)
         digest = store(user.tenant_id, data)
+        try:
+            pdf = render_pdf(flash_html(result["summary"], result["inputs"], version, now, digest))
+        except RendererUnavailable as e:
+            raise HTTPException(503, str(e))  # no half-made report: try again when the renderer is up
+        pdf_digest = store(user.tenant_id, pdf) if pdf else None
         cur.execute("UPDATE report_runs SET status = 'superseded' WHERE report_type_id = %s AND business_date = %s"
                     " AND status = 'pending_approval'", (rt_id, body.business_date))
         cur.execute("INSERT INTO report_runs (tenant_id, template, report_type_id, business_date, version, sha256,"
-                    " summary, inputs, generated_by, generated_at) VALUES (%s, 'sales_flash', %s, %s, %s, %s, %s, %s, %s, %s)"
-                    " RETURNING id", (user.tenant_id, rt_id, body.business_date, version, digest,
+                    " pdf_sha256, summary, inputs, generated_by, generated_at)"
+                    " VALUES (%s, 'sales_flash', %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " RETURNING id", (user.tenant_id, rt_id, body.business_date, version, digest, pdf_digest,
                                       json.dumps(result["summary"]), json.dumps(result["inputs"]), user.id, now))
         run_id = cur.fetchone()["id"]
         audit.record(cur, user.tenant_id, user.id, "report.generated", f"report_run:{run_id}",
                      {"report_type": body.report_type, "date": str(body.business_date), "version": version,
-                      "sha256": digest, "inputs": len(result["inputs"])})
-    return {"id": str(run_id), "version": version, "sha256": digest, "status": "pending_approval"}
+                      "sha256": digest, "pdf_sha256": pdf_digest, "inputs": len(result["inputs"])})
+    return {"id": str(run_id), "version": version, "sha256": digest, "pdf_sha256": pdf_digest,
+            "status": "pending_approval"}
 
 
 @router.get("/runs")
@@ -94,6 +102,18 @@ def run_file(run_id: str, user: User = Depends(require(*REVIEWERS))):
     name = f"{run['report_code']}_{run['business_date']}_v{run['version']}.xlsx"
     return Response(load(user.tenant_id, run["sha256"]), media_type=XLSX,
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "X-Content-SHA256": run["sha256"]})
+
+
+@router.get("/runs/{run_id}/pdf")
+def run_pdf(run_id: str, user: User = Depends(require(*REVIEWERS))):
+    with tx(user.tenant_id, user.id) as cur:
+        run = _run(cur, run_id)
+        if not run["pdf_sha256"]:
+            raise HTTPException(404, "This report has no PDF")
+        audit.record(cur, user.tenant_id, user.id, "report.downloaded", f"report_run:{run['id']}", {"format": "pdf"})
+    name = f"{run['report_code']}_{run['business_date']}_v{run['version']}.pdf"
+    return Response(load(user.tenant_id, run["pdf_sha256"]), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 class ApproveIn(BaseModel):
@@ -152,9 +172,12 @@ def distribute(run_id: str, user: User = Depends(require(*STAFF))):
                 f"Today: {s['total']['today']}   MTD: {s['total']['mtd']}   "
                 f"Achievement: {s['total']['achievement_pct'] or '—'}%\n\n"
                 f"Approved by a second person. File SHA-256: {run['sha256']}\n")
-        name = f"{run['report_code']}_{run['business_date']}_v{run['version']}.xlsx"
+        base = f"{run['report_code']}_{run['business_date']}_v{run['version']}"
+        files = [(f"{base}.xlsx", load(user.tenant_id, run["sha256"]), XLSX)]
+        if run["pdf_sha256"]:
+            files.insert(0, (f"{base}.pdf", load(user.tenant_id, run["pdf_sha256"]), "application/pdf"))
         # Sent inside the transaction: if sending fails, the run stays "approved" and can be retried.
-        delivered = send_email(to, subject, body, [(name, load(user.tenant_id, run["sha256"]), XLSX)])
+        delivered = send_email(to, subject, body, files)
         cur.execute("UPDATE report_runs SET status = 'distributed', distributed_at = now(), recipients = %s WHERE id = %s",
                     (to, run["id"]))
         audit.record(cur, user.tenant_id, user.id, "report.distributed", f"report_run:{run['id']}",

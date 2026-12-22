@@ -7,9 +7,12 @@ Rules that matter to management:
 """
 import calendar
 import datetime as dt
+import html
 import io
+import os
 from decimal import ROUND_HALF_UP, Decimal
 
+import httpx
 import xlsxwriter
 
 CENT, TENTH = Decimal("0.01"), Decimal("0.1")
@@ -164,3 +167,91 @@ def flash_xlsx(summary: dict, inputs: list, version: int, generated_at: dt.datet
     src.set_column(6, 7, 40)
     wb.close()
     return buf.getvalue()
+
+
+# ---------- PDF (rendered by the WeasyPrint container from this HTML) ----------
+
+class RendererUnavailable(RuntimeError):
+    pass
+
+
+def _fmt(value: str | None) -> str:
+    if value is None:
+        return "—"
+    whole, _, frac = f"{Decimal(value):,.2f}".partition(".")
+    return f"{whole}.{frac}"
+
+
+PDF_CSS = """
+@page { size: A4 landscape; margin: 14mm 12mm 16mm;
+        @bottom-left { content: "FOOTER"; font: 7.5pt "Noto Sans", sans-serif; color: #5f6b76; }
+        @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 7.5pt "Noto Sans", sans-serif;
+                        color: #5f6b76; } }
+body { font-family: "Noto Sans", "Noto Sans Bengali", sans-serif; font-size: 9pt; color: #1d232a; }
+h1 { font-size: 15pt; margin: 0 0 2mm; } .meta { color: #5f6b76; margin: 0 0 4mm; }
+.kpis { display: flex; gap: 8mm; margin: 0 0 5mm; } .kpi b { display: block; font-size: 13pt; }
+table { width: 100%; border-collapse: collapse; } th, td { border-bottom: 0.4pt solid #dde2e6; padding: 1.6mm 2mm; }
+th { background: #e3f0f1; text-align: left; font-size: 8pt; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+tr.total td { font-weight: bold; border-top: 1pt solid #1d232a; }
+.flag { color: #b42318; font-weight: bold; } .note { color: #5f6b76; font-size: 7.5pt; margin-top: 3mm; }
+h2 { font-size: 10pt; margin: 6mm 0 2mm; } .src td { font-size: 7pt; } .hash { font-family: monospace; font-size: 6.5pt; }
+"""
+
+
+def flash_html(summary: dict, inputs: list, version: int, generated_at: dt.datetime, xlsx_sha256: str) -> str:
+    e = html.escape  # every value from data is escaped: names can contain anything
+    t = summary["total"]
+    rows = []
+    for r in summary["rows"]:
+        today = (f'<td class="n">{_fmt(r["today"])}</td>' if r["day_status"] == "accepted"
+                 else f'<td class="n flag">{DAY_LABEL[r["day_status"]]}</td>')
+        ach = f'{e(r["achievement_pct"])}%' if r["achievement_pct"] else "—"
+        rows.append(f'<tr><td>{e(r["branch_code"])}</td><td>{e(r["branch_name"])}</td>{today}'
+                    f'<td class="n">{_fmt(r["mtd"])}</td><td class="n">{r["days_reported"]}</td>'
+                    f'<td class="n">{_fmt(r["target"])}</td><td class="n">{_fmt(r["mtd_target"])}</td><td class="n">{ach}</td></tr>')
+    sources = "".join(
+        f'<tr><td>{e(s["branch"] or "")}</td><td>{e(s["date"])}</td><td>{e(s["file"])}</td><td class="n">{s["rows"]}</td>'
+        f'<td class="n">{s["mapping_version"] or "—"}</td><td class="hash">{e(s["sha256"])}</td></tr>' for s in inputs)
+    total_ach = f'{e(t["achievement_pct"])}%' if t["achievement_pct"] else "—"
+    # CSS string, not HTML: built only from a validated code, an ISO date, numbers and a hex hash.
+    footer = (f'{summary["report_type"]} {summary["business_date"]} v{version} · generated '
+              f'{generated_at:%Y-%m-%d %H:%M} UTC · Excel SHA-256 {xlsx_sha256[:16]}…')
+    css = PDF_CSS.replace("FOOTER", footer.replace("\\", "").replace('"', ""))
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>{css}</style></head>
+<body>
+<h1>{e(summary["title"])}</h1>
+<p class="meta">Business date {e(summary["business_date"])} · day {summary["days_elapsed"]} of {summary["days_in_month"]} · version {version}</p>
+<div class="kpis">
+  <div class="kpi">Branches reported<b>{summary["branches_reported"]} of {summary["branches_total"]}</b></div>
+  <div class="kpi">Today<b>{_fmt(t["today"])}</b></div>
+  <div class="kpi">Month to date<b>{_fmt(t["mtd"])}</b></div>
+  <div class="kpi">MTD target<b>{_fmt(t["mtd_target"])}</b></div>
+  <div class="kpi">Achievement<b>{total_ach}</b></div>
+</div>
+<table>
+<thead><tr><th>Code</th><th>Branch</th><th class="n">Today</th><th class="n">MTD actual</th><th class="n">Days reported</th>
+<th class="n">Monthly target</th><th class="n">MTD target</th><th class="n">Achievement</th></tr></thead>
+<tbody>{"".join(rows)}
+<tr class="total"><td>TOTAL</td><td>{summary["branches_reported"]} of {summary["branches_total"]} branches today</td>
+<td class="n">{_fmt(t["today"])}</td><td class="n">{_fmt(t["mtd"])}</td><td></td><td class="n">{_fmt(t["target"])}</td>
+<td class="n">{_fmt(t["mtd_target"])}</td><td class="n">{total_ach}</td></tr></tbody></table>
+<p class="note">MISSING = no file received; NOT ACCEPTED = file has errors or its format is not set up. Neither is counted as zero.
+MTD target = monthly target × days elapsed ÷ days in month.</p>
+<h2>Sources</h2>
+<table class="src"><thead><tr><th>Branch</th><th>Date</th><th>File</th><th class="n">Rows</th><th class="n">Mapping</th><th>SHA-256</th></tr></thead>
+<tbody>{sources}</tbody></table>
+</body></html>"""
+
+
+def render_pdf(html_text: str) -> bytes | None:
+    """None when no renderer is configured (PDF is optional); an error when it is configured but down."""
+    url = os.environ.get("PDF_RENDERER_URL")
+    if not url:
+        return None
+    try:
+        r = httpx.post(f"{url.rstrip('/')}/pdf", content=html_text.encode("utf-8"), timeout=60)
+    except httpx.HTTPError as e:
+        raise RendererUnavailable(f"PDF renderer not reachable: {e}") from e
+    if r.status_code != 200 or not r.content.startswith(b"%PDF"):
+        raise RendererUnavailable(f"PDF renderer failed ({r.status_code}): {r.text[:200]}")
+    return r.content

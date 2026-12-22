@@ -16,5 +16,15 @@ services:
       timeout: 5s
       retries: 10
 
+  pdf:
+    build: ./pdf-renderer          # WeasyPrint needs Pango, which is easiest on Linux
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5005:5005"      # local only; the API calls it, browsers never do
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      XDG_CACHE_HOME: /tmp          # fontconfig cache on the writable tmpfs
+
 volumes:
   mis_pgdata:
