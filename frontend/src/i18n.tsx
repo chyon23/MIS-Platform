@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { Issue } from "./api";
 
 export type Lang = "bn" | "en";
 
@@ -21,6 +22,20 @@ const en = {
   on_time: "On time", late: "Late", missing: "Missing", pending: "Not yet due",
   noReportTypes: "No report types set up yet. Ask your MIS administrator.",
   loading: "Loading…", via: "via",
+  rejected: "Fix and resubmit",
+  p_accepted: "Checked", p_rejected: "Has errors", p_needs_mapping: "Format not set up", p_unprocessed: "Not checked",
+  resAccepted: "Received and checked. Thank you!", resNeedsMapping: "Received. The MIS team will set up this file format.",
+  resRejected: "The file has errors. Please fix these rows and upload again:",
+  colCheck: "Check", setUpMapping: "Set up format", back: "Back",
+  mapTitle: "File format for", sheet: "Sheet", headerRow: "Header row", field: "Field", sourceColumn: "Column in the file",
+  notInFile: "— not in file —", saveMapping: "Save and check files", required: "required",
+  mapSaved: "Saved as version", reprocessed: "files checked", previewOf: "First rows of the file",
+  row: "Row", i_required: "is empty", i_not_number: "is not a number", i_not_integer: "is not a whole number",
+  i_not_date: "is not a date (use DD/MM/YYYY)", i_not_text: "is not text", i_below_min: "is below {limit}",
+  i_above_max: "is above {limit}", i_duplicate: "is repeated (first on row {first_row})",
+  i_column_missing: "column not found", i_header_row_missing: "header row not found",
+  i_no_rows: "the file has no data rows", i_unreadable: "the file could not be read",
+  i_total_row_skipped: "total row skipped",
 };
 
 const bn: typeof en = {
@@ -42,6 +57,20 @@ const bn: typeof en = {
   on_time: "সময়মতো", late: "দেরিতে", missing: "জমা হয়নি", pending: "সময় বাকি",
   noReportTypes: "কোনো রিপোর্টের ধরন এখনো সেট করা হয়নি। MIS অ্যাডমিনকে জানান।",
   loading: "লোড হচ্ছে…", via: "মাধ্যম",
+  rejected: "ঠিক করে আবার দিন",
+  p_accepted: "যাচাই হয়েছে", p_rejected: "ভুল আছে", p_needs_mapping: "ফরম্যাট সেট হয়নি", p_unprocessed: "যাচাই হয়নি",
+  resAccepted: "জমা ও যাচাই হয়েছে। ধন্যবাদ!", resNeedsMapping: "জমা হয়েছে। MIS টিম এই ফাইলের ফরম্যাট সেট করবে।",
+  resRejected: "ফাইলে ভুল আছে। নিচের সারিগুলো ঠিক করে আবার আপলোড করুন:",
+  colCheck: "যাচাই", setUpMapping: "ফরম্যাট সেট করুন", back: "ফিরে যান",
+  mapTitle: "ফাইলের ফরম্যাট:", sheet: "শিট", headerRow: "হেডার সারি", field: "ঘর", sourceColumn: "ফাইলের কলাম",
+  notInFile: "— ফাইলে নেই —", saveMapping: "সেভ করে ফাইল যাচাই করুন", required: "আবশ্যক",
+  mapSaved: "সেভ হয়েছে — সংস্করণ", reprocessed: "টি ফাইল যাচাই হয়েছে", previewOf: "ফাইলের প্রথম সারিগুলো",
+  row: "সারি", i_required: "খালি", i_not_number: "সংখ্যা নয়", i_not_integer: "পূর্ণসংখ্যা নয়",
+  i_not_date: "তারিখ নয় (DD/MM/YYYY লিখুন)", i_not_text: "লেখা নয়", i_below_min: "{limit}-এর কম",
+  i_above_max: "{limit}-এর বেশি", i_duplicate: "একাধিকবার আছে (প্রথম সারি {first_row})",
+  i_column_missing: "কলাম পাওয়া যায়নি", i_header_row_missing: "হেডার সারি পাওয়া যায়নি",
+  i_no_rows: "ফাইলে কোনো ডেটা সারি নেই", i_unreadable: "ফাইলটি পড়া যায়নি",
+  i_total_row_skipped: "মোট-এর সারি বাদ দেওয়া হয়েছে",
 };
 
 export const STRINGS = { en, bn };
@@ -69,6 +98,15 @@ export function serverText(t: Strings, message: string) {
     if (m) return bn.replace("$1", m[1] ?? "");
   }
   return message;
+}
+
+export function issueText(t: Strings, i: Issue) {
+  const template = (t as Record<string, unknown>)[`i_${i.code}`];
+  const text = (typeof template === "string" ? template : i.code)
+    .replace("{limit}", String(i.limit ?? "")).replace("{first_row}", String(i.first_row ?? ""));
+  const where = [i.row ? `${t.row} ${i.row}` : "", i.field ?? ""].filter(Boolean).join(", ");
+  const value = i.value ? ` “${i.value}”` : "";
+  return where ? `${where}${value}: ${text}` : `${value ? value.trim() + ": " : ""}${text}`;
 }
 
 export const LangContext = createContext<Strings>(en);

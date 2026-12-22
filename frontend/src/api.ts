@@ -48,12 +48,23 @@ export async function download(path: string, fallbackName: string) {
 // ---- API shapes ----
 export type Role = "admin" | "mis_officer" | "approver" | "submitter" | "viewer";
 export interface Me { id: string; email: string; role: Role; branch_id: string | null; mfa: boolean }
-export interface ReportType { code: string; name: string; cutoff: string; timezone: string }
+export interface FieldSpec {
+  name: string; label?: string; type: "text" | "number" | "integer" | "date"; required?: boolean;
+  min?: number; max?: number; severity?: "block" | "warn";
+}
+export interface ReportType {
+  code: string; name: string; cutoff: string; timezone: string; fields: FieldSpec[]; key_fields: string[];
+}
+export type Processing = "unprocessed" | "needs_mapping" | "accepted" | "rejected";
+export interface Issue {
+  code: string; severity: "block" | "warn" | "info"; row: number | null; field: string | null;
+  value?: string; limit?: number; first_row?: number;
+}
 export interface Branch { id: string; code: string; name: string }
-export type Status = "on_time" | "late" | "missing" | "pending";
+export type Status = "on_time" | "late" | "rejected" | "missing" | "pending";
 export interface BoardRow {
   branch_id: string; branch_code: string; branch_name: string; submission_id: string | null;
-  first_at: string | null; last_at: string | null; versions: number; status: Status;
+  first_at: string | null; last_at: string | null; versions: number; status: Status; processing: Processing | null;
 }
 export interface Board {
   report_type: string; business_date: string; cutoff: string; timezone: string;
@@ -61,5 +72,5 @@ export interface Board {
 }
 export interface Submission {
   id: string; branch: string; original_name: string; file_kind: string; size_bytes: number;
-  channel: "web" | "email"; received_at: string;
+  channel: "web" | "email"; received_at: string; processing: Processing; issues: Issue[];
 }

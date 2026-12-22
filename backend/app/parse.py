@@ -1,0 +1,202 @@
+"""Read branch files, map their columns to standard fields, and validate. Pure functions, no database.
+
+Row numbers are the row numbers the user sees in Excel (1-based), so every issue and every
+stored row can be traced back to the source file.
+"""
+import csv
+import datetime as dt
+import io
+import re
+
+from python_calamine import CalamineError, CalamineWorkbook
+
+BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+# Whole-cell match only, so products like "Total Care Shampoo" are never skipped.
+TOTAL_ROW = re.compile(r"\s*((grand|sub)\s*)?total\s*:?\s*|\s*(সর্ব)?মোট\s*:?\s*", re.I)
+MAX_ISSUES = 200
+
+
+class Unreadable(ValueError):
+    pass
+
+
+def norm_header(value) -> str:
+    return re.sub(r"[\s_\-.:]+", " ", str(value).translate(BN_DIGITS)).strip().lower()
+
+
+def read_sheet(kind: str, data: bytes, sheet: str | None = None) -> tuple[list[str], str, list[list]]:
+    """Return (sheet names, chosen sheet, rows). rows[0] is Excel row 1."""
+    if kind == "csv":
+        text = data.decode("utf-8-sig")
+        try:
+            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+        except csv.Error:
+            dialect = csv.excel
+        return ["csv"], "csv", [row for row in csv.reader(io.StringIO(text), dialect)]
+    try:
+        wb = CalamineWorkbook.from_filelike(io.BytesIO(data))
+        names = wb.sheet_names
+        chosen = sheet if sheet in names else names[0]
+        return names, chosen, wb.get_sheet_by_name(chosen).to_python(skip_empty_area=False)
+    except (CalamineError, IndexError, ValueError) as e:
+        raise Unreadable(f"The file could not be read: {e}") from e
+
+
+def is_blank(value) -> bool:
+    return value is None or (isinstance(value, str) and value.strip() == "")
+
+
+def to_number(value):
+    if isinstance(value, bool):
+        raise ValueError
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).translate(BN_DIGITS).strip()
+    text = re.sub(r"(?i)^(tk\.?|bdt|৳)\s*", "", text).replace(",", "").replace(" ", "")
+    negative = text.startswith("(") and text.endswith(")")  # accounting style (1,200)
+    return -float(text[1:-1]) if negative else float(text)
+
+
+DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%b-%Y", "%d %b %Y")
+
+
+def to_date(value) -> dt.date:
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    text = str(value).translate(BN_DIGITS).strip()
+    for fmt in DATE_FORMATS:  # Bangladesh writes day before month
+        try:
+            return dt.datetime.strptime(text, fmt).date()
+        except ValueError:
+            pass
+    raise ValueError
+
+
+def convert(value, ftype: str):
+    if ftype == "number":
+        return to_number(value)
+    if ftype == "integer":
+        n = to_number(value)
+        if n != int(n):
+            raise ValueError
+        return int(n)
+    if ftype == "date":
+        return to_date(value).isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))  # Excel stores codes like 1001 as 1001.0
+    return str(value).translate(BN_DIGITS).strip() if isinstance(value, str) else str(value)
+
+
+def suggest(headers: list, fields: list[dict]) -> dict:
+    """Exact match on normalised header text against field name or label."""
+    by_norm = {norm_header(h): str(h) for h in headers if not is_blank(h)}
+    out = {}
+    for f in fields:
+        for candidate in (f["name"], f.get("label") or ""):
+            if norm_header(candidate) in by_norm:
+                out[f["name"]] = by_norm[norm_header(candidate)]
+                break
+    return out
+
+
+def issue(code: str, row=None, field=None, value=None, severity="block", **params) -> dict:
+    out = {"code": code, "severity": severity, "row": row, "field": field}
+    if value is not None:
+        out["value"] = str(value)[:60]
+    return out | params
+
+
+def apply_mapping(rows: list[list], header_row: int, columns: dict, fields: list[dict],
+                  key_fields: list[str]) -> tuple[list[tuple[int, dict]], list[dict], bool]:
+    """Return (records as (excel_row, data), issues, layout_ok). layout_ok=False means the mapping no longer fits."""
+    if header_row > len(rows):
+        return [], [issue("header_row_missing", row=header_row)], False
+    header = [norm_header(h) for h in rows[header_row - 1]]
+    index = {}
+    issues = []
+    for field, source in columns.items():
+        if source in (None, ""):
+            continue
+        try:
+            index[field] = header.index(norm_header(source))
+        except ValueError:
+            issues.append(issue("column_missing", field=field, value=source))
+    if issues:
+        return [], issues, False
+
+    spec = {f["name"]: f for f in fields}
+    records, seen = [], {}
+    for excel_row, raw in enumerate(rows[header_row:], start=header_row + 1):
+        cells = {f: raw[i] if i < len(raw) else None for f, i in index.items()}
+        if all(is_blank(v) for v in cells.values()):
+            continue
+        if any(isinstance(v, str) and TOTAL_ROW.fullmatch(v) for v in raw):
+            # branch files often end with a total line; totals are recomputed, never trusted
+            issues.append(issue("total_row_skipped", excel_row, severity="info"))
+            continue
+        record = {}
+        for name, f in spec.items():
+            value = cells.get(name)
+            sev = f.get("severity", "block")
+            if is_blank(value):
+                if f.get("required"):
+                    issues.append(issue("required", excel_row, name, severity=sev))
+                record[name] = None
+                continue
+            try:
+                record[name] = convert(value, f.get("type", "text"))
+            except (ValueError, TypeError, OverflowError):
+                issues.append(issue(f"not_{f.get('type', 'text')}", excel_row, name, value, sev))
+                record[name] = None
+                continue
+            if f.get("type") in ("number", "integer"):
+                if f.get("min") is not None and record[name] < f["min"]:
+                    issues.append(issue("below_min", excel_row, name, value, sev, limit=f["min"]))
+                if f.get("max") is not None and record[name] > f["max"]:
+                    issues.append(issue("above_max", excel_row, name, value, sev, limit=f["max"]))
+        if key_fields:
+            key = tuple(record.get(k) for k in key_fields)
+            if all(k is not None for k in key):
+                if key in seen:
+                    issues.append(issue("duplicate", excel_row, ",".join(key_fields), "/".join(map(str, key)),
+                                        first_row=seen[key]))
+                else:
+                    seen[key] = excel_row
+        records.append((excel_row, record))
+    if not records:
+        issues.append(issue("no_rows"))
+    return records, issues[:MAX_ISSUES], True
+
+
+# Text for issue codes, used in emails (the UI has its own copy).
+ISSUE_TEXT = {
+    "en": {
+        "required": "is empty", "not_number": "is not a number", "not_integer": "is not a whole number",
+        "not_date": "is not a date (use DD/MM/YYYY)", "not_text": "is not text", "below_min": "is below {limit}",
+        "above_max": "is above {limit}", "duplicate": "is repeated (first on row {first_row})",
+        "column_missing": "column not found", "header_row_missing": "header row not found",
+        "no_rows": "the file has no data rows", "unreadable": "the file could not be read",
+        "total_row_skipped": "total row skipped",
+    },
+    "bn": {
+        "required": "খালি", "not_number": "সংখ্যা নয়", "not_integer": "পূর্ণসংখ্যা নয়",
+        "not_date": "তারিখ নয় (DD/MM/YYYY লিখুন)", "not_text": "লেখা নয়", "below_min": "{limit}-এর কম",
+        "above_max": "{limit}-এর বেশি", "duplicate": "একাধিকবার আছে (প্রথম সারি {first_row})",
+        "column_missing": "কলাম পাওয়া যায়নি", "header_row_missing": "হেডার সারি পাওয়া যায়নি",
+        "no_rows": "ফাইলে কোনো ডেটা সারি নেই", "unreadable": "ফাইলটি পড়া যায়নি",
+        "total_row_skipped": "মোট-এর সারি বাদ দেওয়া হয়েছে",
+    },
+}
+
+
+def describe(i: dict, lang: str) -> str:
+    text = ISSUE_TEXT[lang].get(i["code"], i["code"]).format(**{k: v for k, v in i.items() if k not in ("code",)})
+    where = []
+    if i.get("row"):
+        where.append(("Row " if lang == "en" else "সারি ") + str(i["row"]))
+    if i.get("field"):
+        where.append(i["field"])
+    value = f' "{i["value"]}"' if i.get("value") else ""
+    return f"{', '.join(where)}{value}: {text}" if where else text

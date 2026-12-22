@@ -1,15 +1,19 @@
 """Submission portal: report types (expected files + cut-off), uploads, status board."""
 import datetime as dt
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+import json
+
+from pydantic import BaseModel, Field, model_validator
 
 from . import audit
 from .db import tx
 from .deps import User, current_user, require
 from .files import MAX_BYTES, FileRejected, check_file, load, store
+from .process import process
 
 router = APIRouter()
 STAFF = ("admin", "mis_officer")
@@ -51,12 +55,35 @@ def record_submission(cur, tenant_id, user_id, branch_id, report_type: str, busi
     audit.record(cur, tenant_id, user_id, "submission.received", f"submission:{row['id']}",
                  {"branch": branch["code"], "report_type": report_type, "date": str(business_date),
                   "sha256": digest, "channel": channel, "late": late})
-    return {"id": str(row["id"]), "late": late, "sha256": digest}
+    result = process(cur, tenant_id, row["id"])
+    return {"id": str(row["id"]), "late": late, "sha256": digest, **result}
 
 
 # ---------- report types ----------
 
-class ReportTypeIn(BaseModel):
+class FieldSpec(BaseModel):
+    name: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    label: str | None = None
+    type: Literal["text", "number", "integer", "date"] = "text"
+    required: bool = False
+    min: float | None = None
+    max: float | None = None
+    severity: Literal["block", "warn"] = "block"
+
+
+class FieldsIn(BaseModel):
+    fields: list[FieldSpec] = Field(default_factory=list, max_length=60)
+    key_fields: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def keys_exist(self):
+        names = [f.name for f in self.fields]
+        if len(set(names)) != len(names) or not set(self.key_fields) <= set(names):
+            raise ValueError("field names must be unique and key_fields must be among them")
+        return self
+
+
+class ReportTypeIn(FieldsIn):
     code: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
     name: str = Field(min_length=1, max_length=200)
     cutoff: dt.time
@@ -66,7 +93,7 @@ class ReportTypeIn(BaseModel):
 @router.get("/report-types")
 def list_report_types(user: User = Depends(current_user)):
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT code, name, cutoff, timezone FROM report_types ORDER BY code")
+        cur.execute("SELECT code, name, cutoff, timezone, fields, key_fields FROM report_types ORDER BY code")
         return cur.fetchall()
 
 
@@ -76,14 +103,27 @@ def create_report_type(body: ReportTypeIn, user: User = Depends(require(*STAFF))
         cur.execute("SELECT 1 FROM pg_timezone_names WHERE name = %s", (body.timezone,))
         if not cur.fetchone():
             raise HTTPException(422, "Unknown timezone")
-        cur.execute("INSERT INTO report_types (tenant_id, code, name, cutoff, timezone) VALUES (%s, %s, %s, %s, %s)"
-                    " ON CONFLICT (tenant_id, code) DO NOTHING RETURNING id",
-                    (user.tenant_id, body.code, body.name, body.cutoff, body.timezone))
+        cur.execute("INSERT INTO report_types (tenant_id, code, name, cutoff, timezone, fields, key_fields)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (tenant_id, code) DO NOTHING RETURNING id",
+                    (user.tenant_id, body.code, body.name, body.cutoff, body.timezone,
+                     json.dumps([f.model_dump(exclude_none=True) for f in body.fields]), body.key_fields))
         if not cur.fetchone():
             raise HTTPException(409, "Report type code already exists")
         audit.record(cur, user.tenant_id, user.id, "report_type.created", f"report_type:{body.code}",
                      body.model_dump(mode="json"))
     return {"code": body.code}
+
+
+@router.put("/report-types/{code}/fields")
+def set_fields(code: str, body: FieldsIn, user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("UPDATE report_types SET fields = %s, key_fields = %s WHERE code = %s RETURNING id",
+                    (json.dumps([f.model_dump(exclude_none=True) for f in body.fields]), body.key_fields, code))
+        if not cur.fetchone():
+            raise HTTPException(404, "Unknown report type")
+        audit.record(cur, user.tenant_id, user.id, "report_type.fields_set", f"report_type:{code}",
+                     body.model_dump(mode="json"))
+    return {"code": code}
 
 
 # ---------- uploads ----------
@@ -110,7 +150,7 @@ async def upload(report_type: str = Form(...), business_date: dt.date = Form(...
 def list_submissions(report_type: str, business_date: dt.date, user: User = Depends(current_user)):
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("SELECT s.id, b.code AS branch, s.original_name, s.file_kind, s.size_bytes, s.channel,"
-                    " s.received_at FROM submissions s JOIN branches b ON b.id = s.branch_id"
+                    " s.received_at, s.processing, s.issues FROM submissions s JOIN branches b ON b.id = s.branch_id"
                     " JOIN report_types rt ON rt.id = s.report_type_id"
                     " WHERE rt.code = %s AND s.business_date = %s AND (%s::uuid IS NULL OR s.branch_id = %s::uuid)"
                     " ORDER BY b.code, s.received_at DESC",
@@ -138,7 +178,7 @@ def download(submission_id: str, user: User = Depends(require(*STAFF))):
 # ---------- status board ----------
 
 def status_rows(cur, report_type: str, business_date: dt.date | None, branch_id=None) -> dict:
-    """One row per branch: on_time / late / missing (past cut-off, nothing received) / pending."""
+    """One row per branch: on_time / late / rejected (must resubmit) / missing (past cut-off) / pending."""
     cur.execute("SELECT id, cutoff, timezone, coalesce(%s::date, (now() AT TIME ZONE timezone)::date) AS d"
                 " FROM report_types WHERE code = %s", (business_date, report_type))
     rt = cur.fetchone()
@@ -146,15 +186,17 @@ def status_rows(cur, report_type: str, business_date: dt.date | None, branch_id=
         return {}
     cur.execute("""
         SELECT b.id AS branch_id, b.code AS branch_code, b.name AS branch_name,
-               s.latest_id AS submission_id, s.first_at, s.last_at, s.versions,
+               s.latest_id AS submission_id, s.first_at, s.last_at, s.versions, s.processing,
                CASE WHEN s.versions = 0 THEN
                         CASE WHEN now() > ((%(d)s::date + %(cutoff)s::time) AT TIME ZONE %(tz)s)
                              THEN 'missing' ELSE 'pending' END
+                    WHEN s.processing = 'rejected' THEN 'rejected'
                     WHEN s.first_at > ((%(d)s::date + %(cutoff)s::time) AT TIME ZONE %(tz)s) THEN 'late'
                     ELSE 'on_time' END AS status
           FROM branches b
           CROSS JOIN LATERAL (
                 SELECT (array_agg(x.id ORDER BY x.received_at DESC))[1] AS latest_id,
+                       (array_agg(x.processing ORDER BY x.received_at DESC))[1] AS processing,
                        min(x.received_at) AS first_at, max(x.received_at) AS last_at, count(*) AS versions
                   FROM submissions x
                  WHERE x.branch_id = b.id AND x.report_type_id = %(rt)s AND x.business_date = %(d)s) s

@@ -1,0 +1,64 @@
+"""Turn a stored submission into standard rows: find the branch's mapping, parse, validate, record the outcome."""
+import json
+
+from . import audit
+from .files import load
+from .notify import send_email
+from .parse import Unreadable, apply_mapping, describe, issue, read_sheet
+
+
+def process(cur, tenant_id, submission_id, notify: bool = True) -> dict:
+    """Outcome is one of: unprocessed (report type has no fields), needs_mapping, accepted, rejected."""
+    cur.execute("""SELECT s.id, s.branch_id, s.report_type_id, s.file_kind, s.sha256, s.submitted_by,
+                          s.business_date, b.code AS branch_code, rt.name AS report_name, rt.fields, rt.key_fields
+                     FROM submissions s JOIN branches b ON b.id = s.branch_id
+                     JOIN report_types rt ON rt.id = s.report_type_id
+                    WHERE s.id = %s""", (submission_id,))
+    sub = cur.fetchone()
+    if not sub["fields"]:
+        return {"processing": "unprocessed", "issues": []}
+    cur.execute("SELECT id, version, sheet, header_row, columns FROM mappings"
+                " WHERE branch_id = %s AND report_type_id = %s ORDER BY version DESC LIMIT 1",
+                (sub["branch_id"], sub["report_type_id"]))
+    mapping = cur.fetchone()
+
+    records, issues, outcome = [], [], "needs_mapping"
+    if mapping:
+        try:
+            _, _, rows = read_sheet(sub["file_kind"], load(tenant_id, sub["sha256"]), mapping["sheet"])
+            records, issues, layout_ok = apply_mapping(rows, mapping["header_row"], mapping["columns"],
+                                                       sub["fields"], sub["key_fields"])
+            if layout_ok:
+                outcome = "rejected" if any(i["severity"] == "block" for i in issues) else "accepted"
+        except Unreadable:
+            issues, outcome = [issue("unreadable")], "rejected"
+
+    cur.execute("DELETE FROM submission_rows WHERE submission_id = %s", (submission_id,))
+    if outcome == "accepted":
+        cur.executemany("INSERT INTO submission_rows (tenant_id, submission_id, source_row, data) VALUES (%s, %s, %s, %s)",
+                        [(tenant_id, submission_id, row, json.dumps(data)) for row, data in records])
+    cur.execute("UPDATE submissions SET processing = %s, mapping_id = %s, issues = %s, processed_at = now()"
+                " WHERE id = %s", (outcome, mapping["id"] if mapping else None, json.dumps(issues), submission_id))
+    audit.record(cur, tenant_id, None, "submission.processed", f"submission:{submission_id}",
+                 {"outcome": outcome, "rows": len(records), "issues": len(issues),
+                  "mapping_version": mapping["version"] if mapping else None})
+    if outcome == "rejected" and notify:
+        _tell_branch(cur, sub, issues)
+    return {"processing": outcome, "rows": len(records), "issues": issues}
+
+
+def _tell_branch(cur, sub, issues) -> None:
+    """Reject-and-resubmit loop: the branch learns exactly which rows to fix."""
+    cur.execute("SELECT email FROM users WHERE is_active AND (id = %s OR (branch_id = %s AND role = 'submitter'))",
+                (sub["submitted_by"], sub["branch_id"]))
+    to = sorted({r["email"] for r in cur.fetchall()})
+    if not to:
+        return
+    blocking = [i for i in issues if i["severity"] == "block"][:15]
+    lines_en = "\n".join("- " + describe(i, "en") for i in blocking)
+    lines_bn = "\n".join("- " + describe(i, "bn") for i in blocking)
+    body = (f"Your file for '{sub['report_name']}' ({sub['branch_code']}, {sub['business_date']}) was not accepted.\n"
+            f"Please fix these and upload again:\n{lines_en}\n\n"
+            f"'{sub['report_name']}' ({sub['branch_code']}, {sub['business_date']})-এর ফাইলটি গ্রহণ করা যায়নি।\n"
+            f"নিচের ভুলগুলো ঠিক করে আবার আপলোড করুন:\n{lines_bn}\n")
+    send_email(to, f"Fix and resubmit: {sub['report_name']} {sub['business_date']} / আবার জমা দিন", body)

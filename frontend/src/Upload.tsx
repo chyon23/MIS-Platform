@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { api, Board, Branch, Me, ReportType, Submission } from "./api";
-import { serverText, time, today, useT } from "./i18n";
-import { StatusBadge } from "./StatusBoard";
+import { api, Board, Branch, Issue, Me, Processing, ReportType, Submission } from "./api";
+import { issueText, serverText, time, today, useT } from "./i18n";
+import { ProcessingBadge, StatusBadge } from "./StatusBoard";
 
 export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
@@ -11,7 +11,7 @@ export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchId, setBranchId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ kind: "ok" | "late" | "error"; text: string } | null>(null);
+  const [result, setResult] = useState<{ kind: "ok" | "late" | "error"; text: string; issues?: Issue[] } | null>(null);
   const [files, setFiles] = useState<Submission[]>([]);
   const [own, setOwn] = useState<Record<string, Board>>({});
   const fileInput = useRef<HTMLInputElement>(null);
@@ -44,8 +44,15 @@ export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] 
     setBusy(true);
     setResult(null);
     try {
-      const r = await api<{ late: boolean }>("/submissions", { method: "POST", body: form });
-      setResult(r.late ? { kind: "late", text: t.receivedLate } : { kind: "ok", text: t.receivedOnTime });
+      const r = await api<{ late: boolean; processing: Processing; issues: Issue[] }>("/submissions",
+                                                                                    { method: "POST", body: form });
+      if (r.processing === "rejected")
+        setResult({ kind: "error", text: t.resRejected, issues: r.issues.filter((i) => i.severity !== "info") });
+      else if (r.processing === "needs_mapping") setResult({ kind: "late", text: t.resNeedsMapping });
+      else {
+        const text = r.processing === "accepted" ? t.resAccepted : t.receivedOnTime;
+        setResult(r.late ? { kind: "late", text: `${t.receivedLate} ${text}` } : { kind: "ok", text });
+      }
       fileInput.current!.value = "";
       refresh();
     } catch (err) {
@@ -104,7 +111,12 @@ export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] 
           {t.file}
           <input ref={fileInput} type="file" required accept=".xlsx,.xls,.csv" />
         </label>
-        {result && <p className={`msg ${result.kind}`} role="status">{result.text}</p>}
+        {result && (
+          <div className={`msg ${result.kind}`} role="status">
+            {result.text}
+            {result.issues && <ul className="issues">{result.issues.map((i, n) => <li key={n}>{issueText(t, i)}</li>)}</ul>}
+          </div>
+        )}
         <button disabled={busy}>{busy ? t.uploading : t.upload}</button>
       </form>
 
@@ -114,7 +126,15 @@ export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] 
           <ul className="files">
             {files.map((f) => (
               <li key={f.id}>
-                <span>{!isSubmitter && <b>{f.branch} </b>}{f.original_name}</span>
+                <div>
+                  <span>{!isSubmitter && <b>{f.branch} </b>}{f.original_name}</span>{" "}
+                  <ProcessingBadge processing={f.processing} />
+                  {f.processing === "rejected" && (
+                    <ul className="issues">
+                      {f.issues.filter((i) => i.severity !== "info").slice(0, 10).map((i, n) => <li key={n}>{issueText(t, i)}</li>)}
+                    </ul>
+                  )}
+                </div>
                 <small className="muted">{time(f.received_at)} · {t.via} {f.channel}</small>
               </li>
             ))}

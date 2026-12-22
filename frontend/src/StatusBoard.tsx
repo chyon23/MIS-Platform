@@ -1,13 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Board, download, Me, ReportType, Status } from "./api";
+import { api, Board, download, Me, Processing, ReportType, Status } from "./api";
 import { time, today, useT } from "./i18n";
+import { Mapping } from "./Mapping";
 
 // Problems first: missing, then late, then not-yet-due, then fine.
-const ORDER: Record<Status, number> = { missing: 0, late: 1, pending: 2, on_time: 3 };
+const ORDER: Record<Status, number> = { missing: 0, rejected: 1, late: 2, pending: 3, on_time: 4 };
 
 export function StatusBadge({ status }: { status: Status }) {
   const t = useT();
   return <span className={`badge ${status}`}>{t[status]}</span>;
+}
+
+export function ProcessingBadge({ processing }: { processing: Processing | null }) {
+  const t = useT();
+  if (!processing) return <span className="muted">—</span>;
+  const tone = { accepted: "on_time", rejected: "missing", needs_mapping: "late", unprocessed: "pending" }[processing];
+  return <span className={`badge ${tone}`}>{t[`p_${processing}`]}</span>;
 }
 
 export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
@@ -16,6 +24,7 @@ export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportTy
   const [date, setDate] = useState(today());
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState("");
+  const [mappingFor, setMappingFor] = useState<string | null>(null);
   const canDownload = me.role === "admin" || me.role === "mis_officer";
 
   const load = useCallback(() => {
@@ -33,6 +42,7 @@ export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportTy
   }, [load]);
 
   if (!reportTypes.length) return <p className="card">{t.noReportTypes}</p>;
+  if (mappingFor) return <Mapping submissionId={mappingFor} onClose={() => { setMappingFor(null); load(); }} />;
   const rows = [...(board?.branches ?? [])].sort(
     (a, b) => ORDER[a.status] - ORDER[b.status] || a.branch_code.localeCompare(b.branch_code));
   const counts = rows.reduce((acc, r) => ({ ...acc, [r.status]: (acc[r.status] ?? 0) + 1 }), {} as Record<Status, number>);
@@ -60,7 +70,7 @@ export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportTy
             <p className="big"><b>{board.received}</b>/{board.expected} <span>{t.submitted}</span></p>
             <p className="muted">{t.cutoff}: {board.cutoff.slice(0, 5)} ({board.timezone})</p>
             <div className="counts">
-              {(["missing", "late", "pending", "on_time"] as Status[]).map((s) =>
+              {(["missing", "rejected", "late", "pending", "on_time"] as Status[]).map((s) =>
                 counts[s] ? <span key={s}><StatusBadge status={s} /> {counts[s]}</span> : null)}
             </div>
           </div>
@@ -68,7 +78,7 @@ export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportTy
             <table>
               <thead>
                 <tr>
-                  <th>{t.colBranch}</th><th>{t.colStatus}</th><th>{t.colFirst}</th><th>{t.colLast}</th>
+                  <th>{t.colBranch}</th><th>{t.colStatus}</th><th>{t.colCheck}</th><th>{t.colFirst}</th><th>{t.colLast}</th>
                   <th>{t.colVersions}</th>{canDownload && <th />}
                 </tr>
               </thead>
@@ -77,6 +87,13 @@ export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportTy
                   <tr key={r.branch_id} className={r.status}>
                     <td><b>{r.branch_code}</b> <span className="muted">{r.branch_name}</span></td>
                     <td><StatusBadge status={r.status} /></td>
+                    <td>
+                      <ProcessingBadge processing={r.processing} />
+                      {canDownload && r.submission_id && r.processing !== "accepted" && (
+                        <> <button type="button" className="link" onClick={() => setMappingFor(r.submission_id)}>
+                          {t.setUpMapping}</button></>
+                      )}
+                    </td>
                     <td>{time(r.first_at)}</td>
                     <td>{time(r.last_at)}</td>
                     <td>{r.versions || "—"}</td>

@@ -72,6 +72,7 @@ button.link { background: none; border: none; color: var(--accent); padding: 0; 
   display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px; font-size: 0.8rem; font-weight: 700;
   white-space: nowrap;
 }
+.badge.rejected { color: var(--missing); background: var(--missing-bg); border: 1px dashed var(--missing); }
 .badge.missing { color: var(--missing); background: var(--missing-bg); }
 .badge.late { color: var(--late); background: var(--late-bg); }
 .badge.pending { color: var(--pending); background: var(--pending-bg); }
@@ -96,3 +97,16 @@ tr.late td:first-child { box-shadow: inset 3px 0 0 var(--late); }
   padding: 0.6rem 0; border-bottom: 1px solid var(--line);
 }
 .own-status li:last-child, .files li:last-child { border-bottom: none; }
+
+tr.rejected td:first-child { box-shadow: inset 3px 0 0 var(--missing); }
+.row.spread { justify-content: space-between; align-items: center; }
+.row.spread h2 { margin: 0; }
+.issues { margin: 0.4rem 0 0; padding-left: 1.2rem; font-weight: 400; font-size: 0.9rem; }
+.mapping { margin: 0.5rem 0 1rem; }
+.mapping td { white-space: normal; }
+.mapping select { width: 100%; }
+.preview { font-size: 0.85rem; }
+.preview th { width: 2.5rem; color: var(--muted); }
+.preview tr { cursor: pointer; }
+.preview tr.above td { color: #9aa3ab; }
+.preview tr.header-row td { background: #e3f0f1; font-weight: 700; }

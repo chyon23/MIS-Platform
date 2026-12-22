@@ -103,11 +103,47 @@ CREATE TABLE IF NOT EXISTS submissions (
 CREATE INDEX IF NOT EXISTS submissions_lookup_idx
     ON submissions (tenant_id, report_type_id, business_date, branch_id, received_at DESC);
 
+-- ---------- mapping and validation ----------
+-- Standard fields each report type is converted into, e.g.
+-- [{"name":"sku","type":"text","required":true}, {"name":"qty","type":"number","min":0}]
+ALTER TABLE report_types ADD COLUMN IF NOT EXISTS fields jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE report_types ADD COLUMN IF NOT EXISTS key_fields text[] NOT NULL DEFAULT '{}';
+
+-- How one branch's file layout maps to the standard fields. Versions are never edited.
+CREATE TABLE IF NOT EXISTS mappings (
+    id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id      uuid NOT NULL REFERENCES tenants(id),
+    branch_id      uuid NOT NULL REFERENCES branches(id),
+    report_type_id uuid NOT NULL REFERENCES report_types(id),
+    version        integer NOT NULL,
+    sheet          text,                       -- NULL = first sheet
+    header_row     integer NOT NULL CHECK (header_row >= 1),
+    columns        jsonb NOT NULL,             -- {"sku": "Item Code", "qty": "Quantity"}
+    created_by     uuid REFERENCES users(id),
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, branch_id, report_type_id, version)
+);
+
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS processing text NOT NULL DEFAULT 'unprocessed'
+    CHECK (processing IN ('unprocessed','needs_mapping','accepted','rejected'));
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS mapping_id uuid REFERENCES mappings(id);
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS issues jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS processed_at timestamptz;
+
+-- Standardised rows of accepted submissions, keeping the source row number for lineage.
+CREATE TABLE IF NOT EXISTS submission_rows (
+    tenant_id     uuid NOT NULL REFERENCES tenants(id),
+    submission_id uuid NOT NULL REFERENCES submissions(id),
+    source_row    integer NOT NULL,
+    data          jsonb NOT NULL,
+    PRIMARY KEY (submission_id, source_row)
+);
+
 -- Row-level security on every tenant table.
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions'] LOOP
+    FOREACH t IN ARRAY ARRAY['users','branches','audit_log','report_types','submissions','mappings','submission_rows'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
@@ -150,7 +186,10 @@ END $$;
 GRANT USAGE ON SCHEMA public TO mis_app;
 -- no grant on tenants: the app never lists other companies
 GRANT SELECT, INSERT, UPDATE ON users, branches, report_types TO mis_app;
-GRANT SELECT, INSERT ON submissions TO mis_app;
+GRANT SELECT, INSERT ON submissions, mappings TO mis_app;
+-- the file record itself is immutable; only processing results change
+GRANT UPDATE (processing, mapping_id, issues, processed_at) ON submissions TO mis_app;
+GRANT SELECT, INSERT, DELETE ON submission_rows TO mis_app;
 GRANT SELECT, INSERT ON audit_log TO mis_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM mis_app;
 GRANT USAGE ON SEQUENCE audit_log_id_seq TO mis_app;
