@@ -74,5 +74,9 @@ Claude (Anthropic SDK, `claude-opus-5-6`), off until the server enables it and a
 - **Audit log tab** (admins): filter by action, person (or `system`) and dates, page back through history, open the details of any entry, download CSV (the export itself is audited), and check the hash chain in one click.
 - The app no longer shows the sign-in page when the server is briefly unreachable; it says so and retries.
 
+## Area managers: branch-scoped viewers (done)
+
+An admin can limit a viewer to some branches (Setup > Users). That person then sees only those branches on the status board, KPIs, dashboard, alerts and AI answers, and **totals are computed over their branches only** (achievement uses their branches' targets). Company-wide reports and reconciliations are hidden from them. This is enforced by restrictive row-level security policies in PostgreSQL (`app_branch_scope()`), not by filters in each page, so a page added later is covered too. Scheduled jobs and data feeds run without a user and are unaffected. Only viewers can be scoped; changing the role removes the scope.
+
 ### What is left
 Everything in the roadmap through Phase 3 is built. What remains needs real customers: Phase 0 interviews and a pilot, testing with real branch files, a real TallyPrime, real SMTP/WhatsApp/Anthropic keys; Phase 4 (person-level attendance, enterprise security) only on demand.

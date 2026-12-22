@@ -6,7 +6,7 @@ type Msg = { kind: string; text: string } | null;
 interface BranchRow extends Branch { intake_token?: string; intake_address?: string }
 interface UserRow {
   id: string; email: string; role: Role; branch_id: string | null; branch_code: string | null;
-  is_active: boolean; mfa: boolean;
+  is_active: boolean; mfa: boolean; branch_scope: string[] | null; scope_codes: string[] | null;
 }
 interface Rule { type: "product" | "sum" | "lte"; fields: string[]; equals: string; severity: "block" | "warn" }
 const ruleText = (r: Rule) => (r.type === "lte" ? `${r.fields[0]} ≤ ${r.equals}` : `${r.fields.join(r.type === "sum" ? " + " : " × ")} = ${r.equals}`);
@@ -89,6 +89,29 @@ function Branches() {
   );
 }
 
+function ScopeEditor({ u, branches, run }: {
+  u: UserRow; branches: Branch[]; run: (path: string, method: string, body: object, ok: string) => Promise<boolean>;
+}) {
+  const t = useT();
+  const [all, setAll] = useState(!u.branch_scope);
+  const [picked, setPicked] = useState<string[]>(u.branch_scope ?? []);
+  return (
+    <details>
+      <summary>{u.scope_codes ? u.scope_codes.join(", ") : t.allBranches}</summary>
+      <label className="inline"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> {t.allBranches}</label>
+      {!all && branches.map((b) => (
+        <label key={b.id} className="inline">
+          <input type="checkbox" checked={picked.includes(b.id)}
+                 onChange={(e) => setPicked(e.target.checked ? [...picked, b.id] : picked.filter((x) => x !== b.id))} />
+          {b.code}
+        </label>
+      ))}
+      <button type="button" className="secondary" disabled={!all && picked.length === 0}
+              onClick={() => run(`/users/${u.id}`, "PATCH", { branch_scope: all ? null : picked }, t.saved)}>{t.save}</button>
+    </details>
+  );
+}
+
 function Users({ me }: { me: Me }) {
   const t = useT();
   const [rows, setRows] = useState<UserRow[]>([]);
@@ -143,7 +166,8 @@ function Users({ me }: { me: Me }) {
                               onChange={(e) => run(`/users/${u.id}`, "PATCH", { branch_id: e.target.value }, t.saved)}>
                         {branches.map((b) => <option key={b.id} value={b.id}>{b.code}</option>)}
                       </select>
-                    ) : <span className="muted">—</span>}
+                    ) : u.role === "viewer" ? <ScopeEditor key={(u.branch_scope ?? []).join()} u={u} branches={branches} run={run} />
+                      : <span className="muted">—</span>}
                   </td>
                   <td>{u.mfa ? <span className="badge on_time">{t.on}</span> : <span className="badge pending">{t.off}</span>}</td>
                   <td>
@@ -165,6 +189,7 @@ function Users({ me }: { me: Me }) {
           </tbody>
         </table>
       </div>
+      <p className="muted">{t.scopeHelp}</p>
       {shownPassword && (
         <p className="msg late" role="status">{t.passwordOnce} <b className="mono">{shownPassword}</b>{" "}
           <button type="button" className="link" onClick={() => setShownPassword(null)}>{t.hide}</button></p>

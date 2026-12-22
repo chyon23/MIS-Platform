@@ -453,6 +453,41 @@ CREATE POLICY tenant_isolation ON report_schedules
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
+-- Area managers: a viewer with branch_scope sees only those branches. Enforced here, not in the API, so every page,
+-- total, chart, alert and AI answer is limited the same way. NULL = all branches. Only viewers can be scoped.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS branch_scope uuid[];
+CREATE OR REPLACE FUNCTION app_branch_scope() RETURNS uuid[]
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT branch_scope FROM users
+     WHERE id = nullif(current_setting('app.user_id', true), '')::uuid
+       AND tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+       AND role = 'viewer'
+$$;
+DO $$
+DECLARE t text;
+BEGIN
+    -- RESTRICTIVE: applies on top of tenant isolation, never widens it
+    EXECUTE 'DROP POLICY IF EXISTS branch_scope ON branches';
+    EXECUTE 'CREATE POLICY branch_scope ON branches AS RESTRICTIVE FOR SELECT
+             USING ((SELECT app_branch_scope()) IS NULL OR id = ANY((SELECT app_branch_scope())::uuid[]))';
+    FOREACH t IN ARRAY ARRAY['submissions','targets'] LOOP
+        EXECUTE format('DROP POLICY IF EXISTS branch_scope ON %I', t);
+        EXECUTE format('CREATE POLICY branch_scope ON %I AS RESTRICTIVE FOR SELECT
+                        USING ((SELECT app_branch_scope()) IS NULL OR branch_id = ANY((SELECT app_branch_scope())::uuid[]))', t);
+    END LOOP;
+    EXECUTE 'DROP POLICY IF EXISTS branch_scope ON submission_rows';
+    EXECUTE 'CREATE POLICY branch_scope ON submission_rows AS RESTRICTIVE FOR SELECT
+             USING ((SELECT app_branch_scope()) IS NULL OR submission_id IN (SELECT id FROM submissions))';
+    EXECUTE 'DROP POLICY IF EXISTS branch_scope ON kpi_alerts';
+    EXECUTE 'CREATE POLICY branch_scope ON kpi_alerts AS RESTRICTIVE FOR SELECT
+             USING ((SELECT app_branch_scope()) IS NULL OR branch_code IN (SELECT code FROM branches))';
+    -- company-wide numbers: not for a scoped user at all
+    FOREACH t IN ARRAY ARRAY['report_runs','recon_runs','recon_items','ai_drafts'] LOOP
+        EXECUTE format('DROP POLICY IF EXISTS branch_scope ON %I', t);
+        EXECUTE format('CREATE POLICY branch_scope ON %I AS RESTRICTIVE FOR SELECT USING ((SELECT app_branch_scope()) IS NULL)', t);
+    END LOOP;
+END $$;
+
 -- App role: owns nothing, no BYPASSRLS, audit log is insert/select only.
 DO $$
 BEGIN
@@ -491,6 +526,8 @@ GRANT SELECT, INSERT, DELETE ON login_failures TO mis_app;
 GRANT USAGE ON SEQUENCE login_failures_id_seq TO mis_app;
 REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM mis_app;
 GRANT USAGE ON SEQUENCE audit_log_id_seq TO mis_app;
+REVOKE ALL ON FUNCTION app_branch_scope() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_branch_scope() TO mis_app;
 REVOKE ALL ON FUNCTION feed_key_lookup(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION feed_key_lookup(uuid) TO mis_app;
 REVOKE ALL ON FUNCTION auth_lookup(text) FROM PUBLIC;

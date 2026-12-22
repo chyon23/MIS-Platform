@@ -138,6 +138,20 @@ class UserIn(BaseModel):
     password: str = Field(min_length=10)
     role: Role
     branch_id: str | None = None  # required for submitters
+    branch_scope: list[str] | None = Field(None, min_length=1, max_length=500)  # viewers only: area managers
+
+
+def _scope(cur, role: str, scope: list[str] | None) -> list[str] | None:
+    """Validated branch ids for a viewer's scope (None = all branches)."""
+    if scope is None:
+        return None
+    if role != "viewer":
+        raise HTTPException(422, "Only viewers can be limited to some branches")
+    ids = sorted({portal.as_uuid(b, "branch") for b in scope})
+    cur.execute("SELECT count(*) AS n FROM branches WHERE id = ANY(%s::uuid[])", (ids,))
+    if cur.fetchone()["n"] != len(ids):  # FK-free array: confirm every branch is ours
+        raise HTTPException(422, "Unknown branch")
+    return ids
 
 
 @app.post("/users", status_code=201)
@@ -152,12 +166,14 @@ def create_user(body: UserIn, user: User = Depends(require("admin"))):
                 cur.execute("SELECT 1 FROM branches WHERE id = %s", (body.branch_id,))
                 if not cur.fetchone():
                     raise HTTPException(422, "Unknown branch")
-            cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id)"
-                        " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            scope = _scope(cur, body.role, body.branch_scope)
+            cur.execute("INSERT INTO users (tenant_id, email, password_hash, role, branch_id, branch_scope)"
+                        " VALUES (%s, %s, %s, %s, %s, %s::uuid[]) RETURNING id",
                         (user.tenant_id, body.email.lower(), hash_password(body.password), body.role,
-                         body.branch_id))
+                         body.branch_id, scope))
             new_id = cur.fetchone()["id"]
-            audit.record(cur, user.tenant_id, user.id, "user.created", f"user:{new_id}", {"role": body.role})
+            audit.record(cur, user.tenant_id, user.id, "user.created", f"user:{new_id}",
+                         {"role": body.role, "branch_scope": scope})
     except psycopg2.errors.UniqueViolation:
         raise HTTPException(409, "Email already in use")
     return {"id": str(new_id)}
@@ -166,7 +182,9 @@ def create_user(body: UserIn, user: User = Depends(require("admin"))):
 @app.get("/users")
 def list_users(user: User = Depends(require("admin"))):
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT u.id, u.email, u.role, u.branch_id, b.code AS branch_code, u.is_active,"
+        cur.execute("SELECT u.id, u.email, u.role, u.branch_id, b.code AS branch_code, u.is_active, u.branch_scope,"
+                    " (SELECT array_agg(x.code ORDER BY x.code) FROM branches x WHERE x.id = ANY(u.branch_scope))"
+                    " AS scope_codes,"
                     " u.totp_secret IS NOT NULL AS mfa, u.created_at FROM users u"
                     " LEFT JOIN branches b ON b.id = u.branch_id ORDER BY u.is_active DESC, u.role, u.email")
         return cur.fetchall()
@@ -175,6 +193,7 @@ def list_users(user: User = Depends(require("admin"))):
 class UserPatch(BaseModel):
     role: Role | None = None
     branch_id: str | None = None
+    branch_scope: list[str] | None = Field(None, min_length=1, max_length=500)  # null = all branches
     is_active: bool | None = None
     reset_mfa: bool = False
     new_password: str | None = Field(None, min_length=10)
@@ -187,7 +206,7 @@ def update_user(user_id: str, body: UserPatch, user: User = Depends(require("adm
     if user_id == user.id and (body.role or body.is_active is not None or body.reset_mfa):
         raise HTTPException(409, "You cannot change your own role, access or two-step sign-in; ask another admin")
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT role, branch_id, is_active FROM users WHERE id = %s FOR UPDATE", (user_id,))
+        cur.execute("SELECT role, branch_id, is_active, branch_scope FROM users WHERE id = %s FOR UPDATE", (user_id,))
         target = cur.fetchone()
         if not target:
             raise HTTPException(404, "Unknown user")
@@ -201,13 +220,17 @@ def update_user(user_id: str, body: UserPatch, user: User = Depends(require("adm
             cur.execute("SELECT 1 FROM branches WHERE id = %s", (portal.as_uuid(str(branch_id), "branch"),))
             if not cur.fetchone():
                 raise HTTPException(422, "Unknown branch")
+        if "branch_scope" in body.model_fields_set:
+            scope = _scope(cur, role, body.branch_scope)
+        else:  # a scope only exists on a viewer; changing the role drops it
+            scope = [str(x) for x in target["branch_scope"]] if target["branch_scope"] and role == "viewer" else None
         active = target["is_active"] if body.is_active is None else body.is_active
         if target["role"] == "admin" and target["is_active"] and (role != "admin" or not active):
             cur.execute("SELECT count(*) AS n FROM users WHERE role = 'admin' AND is_active")
             if cur.fetchone()["n"] <= 1:
                 raise HTTPException(409, "This is the last active admin; make someone else admin first")
-        cur.execute("UPDATE users SET role = %s, branch_id = %s, is_active = %s WHERE id = %s",
-                    (role, branch_id, active, user_id))
+        cur.execute("UPDATE users SET role = %s, branch_id = %s, is_active = %s, branch_scope = %s::uuid[] WHERE id = %s",
+                    (role, branch_id, active, scope, user_id))
         if body.reset_mfa:  # lost phone: the user sets up two-step sign-in again at next login
             cur.execute("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = %s",
                         (user_id,))
