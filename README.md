@@ -51,5 +51,7 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **Tally connector (done):** a standard-library agent for the Tally PC ([connectors/tally](connectors/tally/README.md)) reads the day's sales vouchers and closing stock from TallyPrime's XML server and uploads them with a branch-scoped API key; an outbox keeps files through internet or power cuts. In MIS, keys are created and revoked in Setup (shown once, stored hashed, upload-only for one branch and the listed reports). Uploads go through the same checks, reports, KPIs and reconciliation as any file. Verified end to end against a stand-in Tally server; not yet against a real TallyPrime.
 
+- **Small improvements:** reconciliation Excel export (who prepared, submitted and signed off; every item with its explanation and source rows), "send a test email to me" for admins to check SMTP, a QR code for two-step sign-in setup, and every page remembers the last chosen report.
+
 ### Next in Phase 2 (DEVELOPMENT_ROADMAP.md §4)
 1. WhatsApp distribution of approved reports (needs a Meta Business account, approved templates, per-message cost)

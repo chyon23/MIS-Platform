@@ -10,6 +10,7 @@ from . import audit, connector, kpi_api, mapping, masters, portal, recon_api, re
 from .db import tx
 from .deps import EMAIL, Role, User, current_user, require
 from .files import ScannerUnavailable
+from .notify import send_email
 from .security import hash_password, make_token, new_totp_secret, verify_password, verify_totp
 
 app = FastAPI(title="MIS Platform API")
@@ -262,6 +263,22 @@ def rename_branch(branch_id: str, body: BranchPatch, user: User = Depends(requir
             raise HTTPException(404, "Unknown branch")
         audit.record(cur, user.tenant_id, user.id, "branch.renamed", f"branch:{branch_id}", {"name": body.name})
     return {"id": branch_id, "code": row["code"], "name": body.name}
+
+
+# ---------- email check ----------
+
+@app.post("/admin/test-email")
+def test_email(user: User = Depends(require("admin"))):
+    """Send a test message to the signed-in admin, to check the SMTP settings."""
+    try:
+        sent = send_email([user.email], "MIS Platform test email / পরীক্ষামূলক ইমেইল",
+                          "If you can read this, MIS Platform can send email (reminders, reports, alerts).\n"
+                          "এই ইমেইল পেলে MIS Platform ইমেইল পাঠাতে পারছে।\n")
+    except Exception as e:  # report the SMTP error to the admin; it never contains the password
+        raise HTTPException(502, f"Email could not be sent: {type(e).__name__}: {str(e)[:200]}")
+    with tx(user.tenant_id, user.id) as cur:
+        audit.record(cur, user.tenant_id, user.id, "email.test", f"user:{user.id}", {"sent": sent})
+    return {"sent": sent, "mode": "smtp" if sent else "dry-run (SMTP_HOST is not set)", "to": user.email}
 
 
 # ---------- audit ----------

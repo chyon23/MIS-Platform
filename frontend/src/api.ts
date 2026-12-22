@@ -45,6 +45,12 @@ export async function download(path: string, fallbackName: string) {
   URL.revokeObjectURL(url);
 }
 
+// The report type last chosen on any page, so every page opens on it.
+const RT_KEY = "mis_report_type";
+export const preferredType = (types: { code: string }[]) =>
+  types.find((t) => t.code === localStorage.getItem(RT_KEY))?.code ?? types[0]?.code ?? "";
+export const rememberType = (code: string) => localStorage.setItem(RT_KEY, code);
+
 // ---- API shapes ----
 export type Role = "admin" | "mis_officer" | "approver" | "submitter" | "viewer";
 export interface Me { id: string; email: string; role: Role; branch_id: string | null; mfa: boolean }

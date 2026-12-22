@@ -94,6 +94,7 @@ function Users({ me }: { me: Me }) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [form, setForm] = useState({ email: "", role: "submitter" as Role, branch_id: "", password: "" });
   const [shownPassword, setShownPassword] = useState<string | null>(null);
+  const [emailMsg, setEmailMsg] = useState<{ kind: string; text: string } | null>(null);
   const load = useCallback(() => {
     api<UserRow[]>("/users").then(setRows);
     api<Branch[]>("/branches").then(setBranches);
@@ -188,6 +189,16 @@ function Users({ me }: { me: Me }) {
         <button type="button" className="secondary" onClick={() => setForm({ ...form, password: randomPassword() })}>{t.generatePw}</button>
         <button>{t.addUser}</button>
       </form>
+      <button type="button" className="secondary" onClick={async () => {
+        try {
+          const r = await api<{ mode: string; to: string }>("/admin/test-email", { method: "POST" });
+          setShownPassword(null);
+          setEmailMsg({ kind: "ok", text: `${t.testEmailDone} ${r.to} (${r.mode})` });
+        } catch (e) {
+          setEmailMsg({ kind: "error", text: serverText(t, e instanceof Error ? e.message : String(e)) });
+        }
+      }}>{t.testEmail}</button>
+      {emailMsg && <p className={`msg ${emailMsg.kind}`} role="status">{emailMsg.text}</p>}
       {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
     </section>
   );

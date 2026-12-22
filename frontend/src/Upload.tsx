@@ -1,12 +1,12 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { api, Board, Branch, Issue, Me, Processing, ReportType, Submission } from "./api";
+import { api, Board, Branch, Issue, Me, preferredType, Processing, ReportType, rememberType, Submission } from "./api";
 import { issueText, serverText, time, today, useT } from "./i18n";
 import { ProcessingBadge, StatusBadge } from "./StatusBoard";
 
 export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
   const isSubmitter = me.role === "submitter";
-  const [reportType, setReportType] = useState(reportTypes[0]?.code ?? "");
+  const [reportType, setReportType] = useState(preferredType(reportTypes));
   const [date, setDate] = useState(today());
   const [branches, setBranches] = useState<Branch[]>([]);
   const [branchId, setBranchId] = useState("");
@@ -89,7 +89,7 @@ export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] 
         <div className="row">
           <label>
             {t.reportType}
-            <select value={reportType} onChange={(e) => setReportType(e.target.value)}>
+            <select value={reportType} onChange={(e) => { setReportType(e.target.value); rememberType(e.target.value); }}>
               {reportTypes.map((rt) => <option key={rt.code} value={rt.code}>{rt.name}</option>)}
             </select>
           </label>

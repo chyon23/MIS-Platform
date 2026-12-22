@@ -92,6 +92,16 @@ class Setup(unittest.TestCase):
         self.assertEqual(self.c.get("/reports/runs", headers=h, params={"report_type": "x", "business_date": "2026-12-01"})
                          .status_code, 403)  # approver must set up two-step sign-in again before acting
 
+    def test_test_email(self):
+        r = self.c.post("/admin/test-email", headers=self.hu)
+        self.assertEqual((r.status_code, r.json()["to"], r.json()["sent"]), (200, "admin@u.test", False))  # dry-run here
+        with mock.patch("app.main.send_email", side_effect=OSError("connection refused")):
+            r = self.c.post("/admin/test-email", headers=self.hu)
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("connection refused", r.json()["detail"])
+        self.add("mis2@u.test", "mis_officer")
+        self.assertEqual(self.c.post("/admin/test-email", headers=self.login("mis2@u.test", "start-pass-123")).status_code, 403)
+
     def test_branches_and_report_types(self):
         r = self.c.patch(f"/branches/{self.b1}", headers=self.hu, json={"name": "Dhanmondi 27"})
         self.assertEqual(r.json()["name"], "Dhanmondi 27")

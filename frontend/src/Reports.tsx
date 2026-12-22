@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, download, Me, ReportType } from "./api";
+import { api, download, Me, preferredType, ReportType, rememberType } from "./api";
 import { serverText, time, today, useT } from "./i18n";
 
 type RunStatus = "pending_approval" | "approved" | "rejected" | "superseded" | "distributed";
@@ -135,8 +135,8 @@ function StockFigures({ s, open }: { s: StockSummary; open: boolean }) {
 
 export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
-  const [reportType, setReportType] = useState(reportTypes[0]?.code ?? "");
-  const [template, setTemplate] = useState<Template>(guessTemplate(reportTypes[0]));
+  const [reportType, setReportType] = useState(preferredType(reportTypes));
+  const [template, setTemplate] = useState<Template>(guessTemplate(reportTypes.find((r) => r.code === preferredType(reportTypes))));
   const [date, setDate] = useState(today());
   const [runs, setRuns] = useState<Run[]>([]);
   const [open, setOpen] = useState<string | null>(null);
@@ -189,6 +189,7 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
             {t.reportType}
             <select value={reportType} onChange={(e) => {
               setReportType(e.target.value);
+              rememberType(e.target.value);
               setTemplate(guessTemplate(reportTypes.find((rt) => rt.code === e.target.value)));
               setOpen(null);
             }}>

@@ -4,16 +4,20 @@ Controls: whoever ran or submitted a reconciliation cannot sign it off; every ex
 explanation before submission; signed-off runs never change (re-running creates a new version).
 """
 import datetime as dt
+import io
 import json
 from decimal import Decimal
 from typing import Literal
 
+import xlsxwriter
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from . import audit
 from .db import tx
 from .deps import User, require
+from .masters import XLSX
 from .portal import STAFF, as_uuid
 from .recon import EXCEPTIONS, load_side, match, summarise
 
@@ -193,3 +197,74 @@ def decide(run_id: str, body: DecisionIn, user: User = Depends(require(*APPROVER
                         (r["id"],))
         audit.record(cur, user.tenant_id, user.id, f"recon.{body.decision}", f"recon_run:{r['id']}", {"note": body.note})
     return {"id": str(r["id"]), "status": "signed_off" if body.decision == "sign_off" else "open"}
+
+
+KIND_LABEL = {"exact": "Matched", "tolerance": "Within tolerance", "group": "Matched (several records)",
+              "difference": "DIFFERENCE", "left_only": "ONLY IN FIRST SOURCE", "right_only": "ONLY IN SECOND SOURCE"}
+
+
+@router.get("/runs/{run_id}/excel")
+def export_excel(run_id: str, user: User = Depends(require(*REVIEWERS))):
+    """The reconciliation as evidence: who prepared, submitted and signed off, every item with its explanation
+    and source rows. Built from stored data, so a signed-off run always exports the same figures."""
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute(RUN_SELECT.replace("SELECT r.id,", "SELECT r.id, d.name, d.left_side, d.right_side, d.tolerance_abs,"
+                                       " d.tolerance_pct,") + " WHERE r.id = %s", (as_uuid(run_id, "report"),))
+        run = cur.fetchone()
+        if not run:
+            raise HTTPException(404, "Not found")
+        cur.execute("SELECT i.branch_code, i.kind, i.left_amount, i.right_amount, i.difference, i.sources, i.note,"
+                    " u.email AS noted_by, i.noted_at FROM recon_items i LEFT JOIN users u ON u.id = i.noted_by"
+                    " WHERE i.run_id = %s ORDER BY (i.kind = ANY(%s)) DESC, i.branch_code", (run["id"], list(EXCEPTIONS)))
+        items = cur.fetchall()
+        audit.record(cur, user.tenant_id, user.id, "recon.exported", f"recon_run:{run['id']}")
+
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    bold = wb.add_format({"bold": True})
+    head = wb.add_format({"bold": True, "bg_color": "#E3F0F1", "border": 1, "text_wrap": True})
+    cell = wb.add_format({"border": 1, "text_wrap": True, "valign": "top"})
+    num = wb.add_format({"num_format": "#,##0.00", "border": 1, "valign": "top"})
+    flag = wb.add_format({"border": 1, "bold": True, "font_color": "#B42318", "valign": "top"})
+    L, R = run["left_side"]["label"], run["right_side"]["label"]
+
+    ws = wb.add_worksheet("Summary")
+    s = run["summary"]
+    lines = [("Reconciliation", run["name"]), ("Business date", str(run["business_date"])), ("Version", str(run["version"])),
+             ("Status", run["status"].replace("_", " ").upper()), ("Compared", f"{L}  vs  {R}"),
+             ("Tolerance", f"{run['tolerance_abs']} Tk / {run['tolerance_pct']}%"),
+             ("Prepared by", f"{run['created_by']}  {run['created_at']:%Y-%m-%d %H:%M} UTC"),
+             ("Submitted by", f"{run['submitted_by'] or '—'}  {run['submitted_at'] or ''}"),
+             ("Signed off by", f"{run['signed_by'] or '—'}  {run['signed_at'] or ''}"),
+             (f"{L} total", s["left_total"]), (f"{R} total", s["right_total"]), ("Net difference", s["net_difference"]),
+             ("Exceptions", str(s["exceptions"]))]
+    for i, (k, v) in enumerate(lines):
+        ws.write_string(i, 0, k, bold)
+        ws.write_string(i, 1, str(v))
+    ws.write_string(len(lines) + 1, 0, "Nothing in either source was changed by this reconciliation.")
+    ws.set_column(0, 0, 20)
+    ws.set_column(1, 1, 60)
+
+    it = wb.add_worksheet("Items")
+    it.write_row(0, 0, ["Branch", "Result", L, R, "Difference", "Explanation", "Explained by", "Source rows"], head)
+    for r, i in enumerate(items, start=1):
+        it.write_string(r, 0, i["branch_code"], cell)
+        it.write_string(r, 1, KIND_LABEL[i["kind"]], flag if i["kind"] in EXCEPTIONS else cell)
+        for c, key in ((2, "left_amount"), (3, "right_amount"), (4, "difference")):
+            if i[key] is None:
+                it.write_string(r, c, "—", cell)
+            else:
+                it.write_number(r, c, float(i[key]), num)
+        it.write_string(r, 5, i["note"] or "", cell)
+        it.write_string(r, 6, i["noted_by"] or "", cell)
+        refs = [f"{x['file']} row {x['row']}" for side in ("left", "right") for x in i["sources"][side]]
+        it.write_string(r, 7, "; ".join(refs), cell)
+    it.set_column(0, 1, 16)
+    it.set_column(2, 4, 14)
+    it.set_column(5, 5, 40)
+    it.set_column(6, 6, 22)
+    it.set_column(7, 7, 60)
+    it.freeze_panes(1, 1)
+    wb.close()
+    name = f"recon_{run['recon']}_{run['business_date']}_v{run['version']}.xlsx"
+    return Response(buf.getvalue(), media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{name}"'})

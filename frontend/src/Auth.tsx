@@ -1,3 +1,4 @@
+import qrcode from "qrcode-generator";
 import { FormEvent, useEffect, useState } from "react";
 import { api, ApiError, setToken } from "./api";
 import { serverText, useT } from "./i18n";
@@ -58,12 +59,19 @@ export function Login({ onDone }: { onDone: () => void }) {
 export function MfaSetup({ onDone }: { onDone: () => void }) {
   const t = useT();
   const [secret, setSecret] = useState("");
+  const [qr, setQr] = useState("");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
-    api<{ secret: string }>("/auth/totp/setup", { method: "POST" })
-      .then((r) => setSecret(r.secret))
+    api<{ secret: string; otpauth_uri: string }>("/auth/totp/setup", { method: "POST" })
+      .then((r) => {
+        setSecret(r.secret);
+        const code = qrcode(0, "M");
+        code.addData(r.otpauth_uri);
+        code.make();
+        setQr(code.createSvgTag({ cellSize: 4, margin: 2 }));  // SVG made by the library from our own URI
+      })
       .catch((e) => setError(e.message));
   }, []);
 
@@ -83,6 +91,8 @@ export function MfaSetup({ onDone }: { onDone: () => void }) {
     <form className="card narrow" onSubmit={submit}>
       <h1>{t.mfaTitle}</h1>
       <p>{t.mfaHelp}</p>
+      {qr && <div className="qr" aria-label={t.scanQr} dangerouslySetInnerHTML={{ __html: qr }} />}
+      {qr && <p className="muted">{t.scanQr}</p>}
       <p className="secret" aria-label="setup key">{secret ? secret.match(/.{1,4}/g)!.join(" ") : t.loading}</p>
       <label>
         {t.code}

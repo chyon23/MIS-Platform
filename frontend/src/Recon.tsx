@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { api, Me, ReportType } from "./api";
+import { api, download, Me, ReportType } from "./api";
 import { serverText, time, today, useT } from "./i18n";
 
 type Kind = "exact" | "tolerance" | "group" | "difference" | "left_only" | "right_only";
@@ -201,6 +201,8 @@ export function Recon({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }
             </table>
           </div>
           <div className="row actions">
+            <button type="button" className="secondary"
+                    onClick={() => download(`/recon/runs/${run.id}/excel`, `recon_v${run.version}.xlsx`)}>{t.downloadExcel}</button>
             {isStaff && run.status === "open" && (
               <button type="button" onClick={() => act(`/recon/runs/${run.id}/submit`, {}, t.reconSubmitted)}>{t.submitForSignOff}</button>
             )}

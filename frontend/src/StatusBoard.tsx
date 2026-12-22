@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Board, download, Me, Processing, ReportType, Status } from "./api";
+import { api, Board, download, Me, preferredType, Processing, ReportType, rememberType, Status } from "./api";
 import { time, today, useT } from "./i18n";
 import { Mapping } from "./Mapping";
 
@@ -20,7 +20,7 @@ export function ProcessingBadge({ processing }: { processing: Processing | null 
 
 export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
-  const [reportType, setReportType] = useState(reportTypes[0]?.code ?? "");
+  const [reportType, setReportType] = useState(preferredType(reportTypes));
   const [date, setDate] = useState(today());
   const [board, setBoard] = useState<Board | null>(null);
   const [error, setError] = useState("");
@@ -52,7 +52,7 @@ export function StatusBoard({ me, reportTypes }: { me: Me; reportTypes: ReportTy
       <div className="row">
         <label>
           {t.reportType}
-          <select value={reportType} onChange={(e) => setReportType(e.target.value)}>
+          <select value={reportType} onChange={(e) => { setReportType(e.target.value); rememberType(e.target.value); }}>
             {reportTypes.map((rt) => <option key={rt.code} value={rt.code}>{rt.name}</option>)}
           </select>
         </label>

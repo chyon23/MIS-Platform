@@ -132,6 +132,23 @@ class Workflow(unittest.TestCase):
                                                                params={"recon": "sales_vs_bank", "business_date": DAY}).json()}
         self.assertEqual((statuses[run["id"]], statuses[again["id"]]), ("signed_off", "open"))
 
+    def test_excel_export(self):
+        import io
+        from python_calamine import CalamineWorkbook
+        run = self.new_run()
+        items = self.c.get(f"/recon/runs/{run['id']}/items", headers=self.mis).json()
+        self.c.post(f"/recon/items/{items[0]['id']}/note", headers=self.mis, json={"note": "Bank fee of 50"})
+        r = self.c.get(f"/recon/runs/{run['id']}/excel", headers=self.appr)
+        self.assertEqual(r.status_code, 200)
+        wb = CalamineWorkbook.from_filelike(io.BytesIO(r.content))
+        summary = dict((row[0], row[1]) for row in wb.get_sheet_by_name("Summary").to_python() if row and row[0])
+        self.assertEqual((summary["Status"], summary["Exceptions"]), ("OPEN", "3"))
+        rows = wb.get_sheet_by_name("Items").to_python()
+        self.assertEqual(rows[1][:2], ["R4", "DIFFERENCE"])
+        self.assertEqual(rows[1][5], "Bank fee of 50")
+        self.assertIn("f.csv row", rows[1][7])
+        self.assertEqual(self.c.get(f"/recon/runs/{run['id']}/excel", headers=self.other).status_code, 404)
+
     def test_preparer_cannot_sign_off(self):
         run = self.c.post("/recon/runs", headers=self.admin, json={"recon": "sales_vs_bank", "business_date": DAY}).json()
         items = self.c.get(f"/recon/runs/{run['id']}/items", headers=self.admin).json()
