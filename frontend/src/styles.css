@@ -176,3 +176,18 @@ tr.clickable { cursor: pointer; }
 tr.clickable:hover { background: var(--bg); }
 pre.details { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.8rem; }
 fieldset.row { border: 0; padding: 0; margin: 0; min-width: 0; }
+
+/* small screens: a grid item must not grow to its widest child (tables scroll inside .table-wrap instead) */
+.stack > *, .kpi-grid > * { min-width: 0; }
+main small, main code, main p { overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  main { padding: 0.75rem; }
+  .card { padding: 1rem; }
+  .top { padding: 0.5rem 0.75rem; }
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; padding-bottom: 0.25rem; }
+  .tabs button { flex: 0 0 auto; }
+  .row label { flex: 1 1 100%; }
+  .big { font-size: 1.6rem; }
+}
+select, input { max-width: 100%; }
+label { min-width: 0; }
