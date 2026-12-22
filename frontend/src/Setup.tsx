@@ -1,0 +1,361 @@
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { api, Branch, FieldSpec, Me, ReportType, Role } from "./api";
+import { serverText, useT } from "./i18n";
+
+type Msg = { kind: string; text: string } | null;
+interface BranchRow extends Branch { intake_token?: string; intake_address?: string }
+interface UserRow {
+  id: string; email: string; role: Role; branch_id: string | null; branch_code: string | null;
+  is_active: boolean; mfa: boolean;
+}
+interface Rule { type: "product"; fields: string[]; equals: string; severity: "block" | "warn" }
+interface FullReportType extends ReportType { rules: Rule[] }
+
+const ROLES: Role[] = ["admin", "mis_officer", "approver", "submitter", "viewer"];
+const TYPES: FieldSpec["type"][] = ["text", "number", "integer", "date"];
+
+function useAction(onDone: () => void) {
+  const t = useT();
+  const [msg, setMsg] = useState<Msg>(null);
+  async function run(path: string, method: string, body: object, okText: string) {
+    setMsg(null);
+    try {
+      await api(path, { method, body: JSON.stringify(body) });
+      setMsg({ kind: "ok", text: okText });
+      onDone();
+      return true;
+    } catch (e) {
+      setMsg({ kind: "error", text: serverText(t, e instanceof Error ? e.message : String(e)) });
+      return false;
+    }
+  }
+  return { msg, run };
+}
+
+const randomPassword = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => "abcdefghjkmnpqrstuvwxyz23456789"[b % 31]).join("");
+
+function Branches() {
+  const t = useT();
+  const [rows, setRows] = useState<BranchRow[]>([]);
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("");
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const load = useCallback(() => { api<BranchRow[]>("/branches").then(setRows); }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+
+  async function add(e: FormEvent) {
+    e.preventDefault();
+    if (await run("/branches", "POST", { code: code.trim(), name: name.trim() }, t.saved)) { setCode(""); setName(""); }
+  }
+
+  return (
+    <section className="card">
+      <h2>{t.branches} <small className="muted">({rows.length})</small></h2>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>{t.skuCode}</th><th>{t.name}</th><th>{t.emailIn}</th><th /></tr></thead>
+          <tbody>
+            {rows.map((b) => (
+              <tr key={b.id}>
+                <td><b>{b.code}</b></td>
+                <td>
+                  {editing?.id === b.id
+                    ? <input aria-label={t.name} value={editing.name} onChange={(e) => setEditing({ id: b.id, name: e.target.value })} />
+                    : b.name}
+                </td>
+                <td><small className="mono">{b.intake_address ?? (b.intake_token ? `inbox+${b.intake_token}@…` : "—")}</small></td>
+                <td>
+                  {editing?.id === b.id ? (
+                    <button type="button" className="link" onClick={async () => {
+                      if (await run(`/branches/${b.id}`, "PATCH", { name: editing.name }, t.saved)) setEditing(null);
+                    }}>{t.save}</button>
+                  ) : <button type="button" className="link" onClick={() => setEditing({ id: b.id, name: b.name })}>{t.edit}</button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <form className="row" onSubmit={add}>
+        <label>{t.skuCode}<input required maxLength={50} value={code} onChange={(e) => setCode(e.target.value)} /></label>
+        <label>{t.name}<input required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} /></label>
+        <button>{t.addBranch}</button>
+      </form>
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
+function Users({ me }: { me: Me }) {
+  const t = useT();
+  const [rows, setRows] = useState<UserRow[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [form, setForm] = useState({ email: "", role: "submitter" as Role, branch_id: "", password: "" });
+  const [shownPassword, setShownPassword] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api<UserRow[]>("/users").then(setRows);
+    api<Branch[]>("/branches").then(setBranches);
+  }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+
+  async function add(e: FormEvent) {
+    e.preventDefault();
+    const body = { email: form.email.trim(), role: form.role, password: form.password,
+                   branch_id: form.role === "submitter" ? form.branch_id : null };
+    if (await run("/users", "POST", body, t.saved)) {
+      setShownPassword(`${body.email}: ${form.password}`);
+      setForm({ ...form, email: "", password: "" });
+    }
+  }
+
+  async function resetPassword(u: UserRow) {
+    const pw = randomPassword();
+    if (await run(`/users/${u.id}`, "PATCH", { new_password: pw }, t.saved)) setShownPassword(`${u.email}: ${pw}`);
+  }
+
+  return (
+    <section className="card">
+      <h2>{t.users} <small className="muted">({rows.filter((u) => u.is_active).length} {t.active})</small></h2>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>{t.email}</th><th>{t.role}</th><th>{t.branch}</th><th>{t.twoStep}</th><th>{t.access}</th><th /></tr></thead>
+          <tbody>
+            {rows.map((u) => {
+              const self = u.id === me.id;
+              return (
+                <tr key={u.id} className={u.is_active ? "" : "inactive"}>
+                  <td>{u.email}{self && <small className="muted"> ({t.you})</small>}</td>
+                  <td>
+                    <select aria-label={t.role} value={u.role} disabled={self}
+                            onChange={(e) => run(`/users/${u.id}`, "PATCH", e.target.value === "submitter" && !u.branch_id
+                              ? { role: "submitter", branch_id: branches[0]?.id } : { role: e.target.value }, t.saved)}>
+                      {ROLES.map((r) => <option key={r} value={r}>{t[`role_${r}`]}</option>)}
+                    </select>
+                  </td>
+                  <td>
+                    {u.role === "submitter" ? (
+                      <select aria-label={t.branch} value={u.branch_id ?? ""}
+                              onChange={(e) => run(`/users/${u.id}`, "PATCH", { branch_id: e.target.value }, t.saved)}>
+                        {branches.map((b) => <option key={b.id} value={b.id}>{b.code}</option>)}
+                      </select>
+                    ) : <span className="muted">—</span>}
+                  </td>
+                  <td>{u.mfa ? <span className="badge on_time">{t.on}</span> : <span className="badge pending">{t.off}</span>}</td>
+                  <td>
+                    <button type="button" className="link" disabled={self}
+                            onClick={() => run(`/users/${u.id}`, "PATCH", { is_active: !u.is_active }, t.saved)}>
+                      {u.is_active ? t.deactivate : t.activate}
+                    </button>
+                  </td>
+                  <td className="actions-cell">
+                    <button type="button" className="link" onClick={() => resetPassword(u)}>{t.resetPassword}</button>
+                    {u.mfa && !self && (
+                      <button type="button" className="link"
+                              onClick={() => run(`/users/${u.id}`, "PATCH", { reset_mfa: true }, t.mfaReset)}>{t.resetTwoStep}</button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {shownPassword && (
+        <p className="msg late" role="status">{t.passwordOnce} <b className="mono">{shownPassword}</b>{" "}
+          <button type="button" className="link" onClick={() => setShownPassword(null)}>{t.hide}</button></p>
+      )}
+      <form className="row" onSubmit={add}>
+        <label>{t.email}<input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+        <label>{t.role}
+          <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
+            {ROLES.map((r) => <option key={r} value={r}>{t[`role_${r}`]}</option>)}
+          </select>
+        </label>
+        {form.role === "submitter" && (
+          <label>{t.branch}
+            <select required value={form.branch_id} onChange={(e) => setForm({ ...form, branch_id: e.target.value })}>
+              <option value="" disabled>—</option>
+              {branches.map((b) => <option key={b.id} value={b.id}>{b.code} · {b.name}</option>)}
+            </select>
+          </label>
+        )}
+        <label>{t.tempPassword}
+          <input required minLength={10} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+        </label>
+        <button type="button" className="secondary" onClick={() => setForm({ ...form, password: randomPassword() })}>{t.generatePw}</button>
+        <button>{t.addUser}</button>
+      </form>
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
+function ReportTypes({ onChanged }: { onChanged: () => void }) {
+  const t = useT();
+  const [types, setTypes] = useState<FullReportType[]>([]);
+  const [code, setCode] = useState("");
+  const [draft, setDraft] = useState<FullReportType | null>(null);
+  const [fresh, setFresh] = useState({ code: "", name: "", cutoff: "10:00" });
+  const load = useCallback(() => {
+    api<FullReportType[]>("/report-types").then((r) => {
+      setTypes(r);
+      setCode((c) => c || r[0]?.code || "");
+    });
+    onChanged();
+  }, [onChanged]);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+  useEffect(() => {
+    const rt = types.find((x) => x.code === code);
+    setDraft(rt ? JSON.parse(JSON.stringify(rt)) : null);
+  }, [code, types]);
+
+  if (!draft) {
+    return (
+      <section className="card">
+        <h2>{t.reportTypes}</h2>
+        <NewReportType fresh={fresh} setFresh={setFresh} run={run} onCreated={(c) => setCode(c)} />
+        {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+      </section>
+    );
+  }
+
+  const names = draft.fields.map((f) => f.name);
+  const setField = (i: number, patch: Partial<FieldSpec>) =>
+    setDraft({ ...draft, fields: draft.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
+  const rule = draft.rules[0];
+  const setRule = (r: Rule | null) => setDraft({ ...draft, rules: r ? [r] : [] });
+  const num = (v: string) => (v === "" ? undefined : Number(v));
+
+  async function save() {
+    if (!draft) return;
+    const ok = await run(`/report-types/${draft.code}`, "PATCH", { name: draft.name, cutoff: draft.cutoff.slice(0, 5) }, t.saved);
+    if (ok) await run(`/report-types/${draft.code}/fields`, "PUT",
+                      { fields: draft.fields, key_fields: draft.key_fields.filter((k) => names.includes(k)), rules: draft.rules }, t.saved);
+  }
+
+  return (
+    <section className="card">
+      <h2>{t.reportTypes}</h2>
+      <div className="row">
+        <label>{t.reportType}
+          <select value={code} onChange={(e) => setCode(e.target.value)}>
+            {types.map((rt) => <option key={rt.code} value={rt.code}>{rt.name} ({rt.code})</option>)}
+          </select>
+        </label>
+        <label>{t.name}<input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
+        <label>{t.cutoff}<input type="time" value={draft.cutoff.slice(0, 5)} onChange={(e) => setDraft({ ...draft, cutoff: e.target.value })} /></label>
+      </div>
+
+      <div className="table-wrap">
+        <table className="fields">
+          <thead>
+            <tr><th>{t.fieldName}</th><th>{t.label}</th><th>{t.type}</th><th>{t.required}</th><th>Min</th><th>Max</th>
+              <th>{t.onError}</th><th>{t.skuList}</th><th>{t.key}</th><th /></tr>
+          </thead>
+          <tbody>
+            {draft.fields.map((f, i) => (
+              <tr key={i}>
+                <td><input aria-label={t.fieldName} value={f.name} pattern="[a-z0-9_]{1,40}"
+                           onChange={(e) => setField(i, { name: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") })} /></td>
+                <td><input aria-label={t.label} value={f.label ?? ""} onChange={(e) => setField(i, { label: e.target.value || undefined })} /></td>
+                <td>
+                  <select aria-label={t.type} value={f.type} onChange={(e) => setField(i, { type: e.target.value as FieldSpec["type"] })}>
+                    {TYPES.map((x) => <option key={x} value={x}>{t[`type_${x}`]}</option>)}
+                  </select>
+                </td>
+                <td><input type="checkbox" aria-label={t.required} checked={!!f.required} onChange={(e) => setField(i, { required: e.target.checked })} /></td>
+                <td><input aria-label="min" type="number" className="small" disabled={f.type === "text" || f.type === "date"}
+                           value={f.min ?? ""} onChange={(e) => setField(i, { min: num(e.target.value) })} /></td>
+                <td><input aria-label="max" type="number" className="small" disabled={f.type === "text" || f.type === "date"}
+                           value={f.max ?? ""} onChange={(e) => setField(i, { max: num(e.target.value) })} /></td>
+                <td>
+                  <select aria-label={t.onError} value={f.severity ?? "block"}
+                          onChange={(e) => setField(i, { severity: e.target.value as "block" | "warn" })}>
+                    <option value="block">{t.sevBlock}</option><option value="warn">{t.sevWarn}</option>
+                  </select>
+                </td>
+                <td><input type="checkbox" aria-label={t.skuList} checked={f.lookup === "sku"} disabled={f.type !== "text"}
+                           onChange={(e) => setField(i, { lookup: e.target.checked ? "sku" : undefined } as Partial<FieldSpec>)} /></td>
+                <td><input type="checkbox" aria-label={t.key} checked={draft.key_fields.includes(f.name)}
+                           onChange={(e) => setDraft({ ...draft, key_fields: e.target.checked
+                             ? [...draft.key_fields, f.name] : draft.key_fields.filter((k) => k !== f.name) })} /></td>
+                <td><button type="button" className="link" onClick={() => setDraft({ ...draft,
+                  fields: draft.fields.filter((_, j) => j !== i), key_fields: draft.key_fields.filter((k) => k !== f.name) })}>{t.remove}</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <button type="button" className="secondary" onClick={() => setDraft({ ...draft,
+        fields: [...draft.fields, { name: `field_${draft.fields.length + 1}`, type: "text" }] })}>{t.addField}</button>
+
+      <h3>{t.ruleTitle}</h3>
+      <div className="row">
+        <label>
+          <span><input type="checkbox" checked={!!rule}
+                       onChange={(e) => setRule(e.target.checked ? { type: "product", fields: [names[0] ?? "", names[1] ?? ""],
+                         equals: names[2] ?? "", severity: "warn" } : null)} /> {t.ruleOn}</span>
+        </label>
+        {rule && [0, 1].map((k) => (
+          <label key={k}>{k === 0 ? t.factor : "×"}
+            <select value={rule.fields[k]} onChange={(e) => setRule({ ...rule, fields: rule.fields.map((x, j) => (j === k ? e.target.value : x)) })}>
+              {names.map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </label>
+        ))}
+        {rule && (
+          <label>=
+            <select value={rule.equals} onChange={(e) => setRule({ ...rule, equals: e.target.value })}>
+              {names.map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </label>
+        )}
+      </div>
+      <p className="muted">{t.fieldsHelp}</p>
+      <button type="button" onClick={save}>{t.save}</button>
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+      <details>
+        <summary>{t.newReportType}</summary>
+        <NewReportType fresh={fresh} setFresh={setFresh} run={run} onCreated={(c) => setCode(c)} />
+      </details>
+    </section>
+  );
+}
+
+function NewReportType({ fresh, setFresh, run, onCreated }: {
+  fresh: { code: string; name: string; cutoff: string };
+  setFresh: (f: { code: string; name: string; cutoff: string }) => void;
+  run: (path: string, method: string, body: object, ok: string) => Promise<boolean>;
+  onCreated: (code: string) => void;
+}) {
+  const t = useT();
+  return (
+    <form className="row" onSubmit={async (e) => {
+      e.preventDefault();
+      if (await run("/report-types", "POST", { ...fresh, fields: [], key_fields: [], rules: [] }, t.saved)) {
+        onCreated(fresh.code);
+        setFresh({ code: "", name: "", cutoff: "10:00" });
+      }
+    }}>
+      <label>{t.skuCode}<input required pattern="[a-z0-9_]{1,40}" placeholder="daily_sales" value={fresh.code}
+                               onChange={(e) => setFresh({ ...fresh, code: e.target.value.toLowerCase() })} /></label>
+      <label>{t.name}<input required value={fresh.name} onChange={(e) => setFresh({ ...fresh, name: e.target.value })} /></label>
+      <label>{t.cutoff}<input type="time" required value={fresh.cutoff} onChange={(e) => setFresh({ ...fresh, cutoff: e.target.value })} /></label>
+      <button>{t.create}</button>
+    </form>
+  );
+}
+
+export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChanged: () => void }) {
+  return (
+    <div className="stack">
+      <ReportTypes onChanged={onReportTypesChanged} />
+      <Branches />
+      {me.role === "admin" && <Users me={me} />}
+    </div>
+  );
+}

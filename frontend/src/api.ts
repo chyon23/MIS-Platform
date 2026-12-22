@@ -50,7 +50,7 @@ export type Role = "admin" | "mis_officer" | "approver" | "submitter" | "viewer"
 export interface Me { id: string; email: string; role: Role; branch_id: string | null; mfa: boolean }
 export interface FieldSpec {
   name: string; label?: string; type: "text" | "number" | "integer" | "date"; required?: boolean;
-  min?: number; max?: number; severity?: "block" | "warn";
+  min?: number; max?: number; severity?: "block" | "warn"; lookup?: "sku";
 }
 export interface ReportType {
   code: string; name: string; cutoff: string; timezone: string; fields: FieldSpec[]; key_fields: string[];

@@ -1,4 +1,6 @@
 """MIS Platform API: foundation (auth, MFA, roles, tenant-scoped branches, audit log)."""
+import os
+
 import psycopg2
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -151,6 +153,62 @@ def create_user(body: UserIn, user: User = Depends(require("admin"))):
     return {"id": str(new_id)}
 
 
+@app.get("/users")
+def list_users(user: User = Depends(require("admin"))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT u.id, u.email, u.role, u.branch_id, b.code AS branch_code, u.is_active,"
+                    " u.totp_secret IS NOT NULL AS mfa, u.created_at FROM users u"
+                    " LEFT JOIN branches b ON b.id = u.branch_id ORDER BY u.is_active DESC, u.role, u.email")
+        return cur.fetchall()
+
+
+class UserPatch(BaseModel):
+    role: Role | None = None
+    branch_id: str | None = None
+    is_active: bool | None = None
+    reset_mfa: bool = False
+    new_password: str | None = Field(None, min_length=10)
+
+
+@app.patch("/users/{user_id}")
+def update_user(user_id: str, body: UserPatch, user: User = Depends(require("admin"))):
+    user_id = portal.as_uuid(user_id, "user")
+    changes = body.model_dump(exclude_unset=True, exclude={"new_password"})
+    if user_id == user.id and (body.role or body.is_active is not None or body.reset_mfa):
+        raise HTTPException(409, "You cannot change your own role, access or two-step sign-in; ask another admin")
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT role, branch_id, is_active FROM users WHERE id = %s FOR UPDATE", (user_id,))
+        target = cur.fetchone()
+        if not target:
+            raise HTTPException(404, "Unknown user")
+        role = body.role or target["role"]
+        branch_id = body.branch_id if "branch_id" in body.model_fields_set else target["branch_id"]
+        if role != "submitter":
+            branch_id = None
+        if role == "submitter" and not branch_id:
+            raise HTTPException(422, "Submitters need a branch_id")
+        if branch_id:  # FK checks ignore RLS, so confirm the branch is ours
+            cur.execute("SELECT 1 FROM branches WHERE id = %s", (portal.as_uuid(str(branch_id), "branch"),))
+            if not cur.fetchone():
+                raise HTTPException(422, "Unknown branch")
+        active = target["is_active"] if body.is_active is None else body.is_active
+        if target["role"] == "admin" and target["is_active"] and (role != "admin" or not active):
+            cur.execute("SELECT count(*) AS n FROM users WHERE role = 'admin' AND is_active")
+            if cur.fetchone()["n"] <= 1:
+                raise HTTPException(409, "This is the last active admin; make someone else admin first")
+        cur.execute("UPDATE users SET role = %s, branch_id = %s, is_active = %s WHERE id = %s",
+                    (role, branch_id, active, user_id))
+        if body.reset_mfa:  # lost phone: the user sets up two-step sign-in again at next login
+            cur.execute("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = %s",
+                        (user_id,))
+        if body.new_password:
+            cur.execute("UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(body.new_password), user_id))
+            changes["password_reset"] = True
+        audit.record(cur, user.tenant_id, user.id, "user.updated", f"user:{user_id}",
+                     {k: (str(v) if k == "branch_id" and v else v) for k, v in changes.items()})
+    return {"id": user_id, "role": role, "is_active": active}
+
+
 # ---------- branches ----------
 
 class BranchIn(BaseModel):
@@ -164,9 +222,13 @@ def list_branches(user: User = Depends(current_user)):
         cur.execute("SELECT id, code, name, intake_token FROM branches"
                     " WHERE %s::uuid IS NULL OR id = %s::uuid ORDER BY code", (user.branch_id, user.branch_id))
         rows = cur.fetchall()
-    if user.role not in ("admin", "mis_officer"):
-        for r in rows:
+    inbox = os.environ.get("INTAKE_INBOX", "")  # e.g. mis@company.com -> mis+<token>@company.com
+    for r in rows:
+        if user.role not in ("admin", "mis_officer"):
             r.pop("intake_token")
+        elif "@" in inbox:
+            local, domain = inbox.split("@", 1)
+            r["intake_address"] = f"{local}+{r['intake_token']}@{domain}"
     return rows
 
 
@@ -181,6 +243,22 @@ def create_branch(body: BranchIn, user: User = Depends(require("admin", "mis_off
     except psycopg2.errors.UniqueViolation:
         raise HTTPException(409, "Branch code already exists")
     return {"id": str(new_id)}
+
+
+class BranchPatch(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+@app.patch("/branches/{branch_id}")
+def rename_branch(branch_id: str, body: BranchPatch, user: User = Depends(require("admin", "mis_officer"))):
+    branch_id = portal.as_uuid(branch_id, "branch")
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("UPDATE branches SET name = %s WHERE id = %s RETURNING code", (body.name, branch_id))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(404, "Unknown branch")
+        audit.record(cur, user.tenant_id, user.id, "branch.renamed", f"branch:{branch_id}", {"name": body.name})
+    return {"id": branch_id, "code": row["code"], "name": body.name}
 
 
 # ---------- audit ----------

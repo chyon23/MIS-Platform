@@ -35,6 +35,8 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **WP5 hardening (done):** login throttling (per email and per address), one-time authenticator codes, stricter macro checks (VBA, Excel 4.0 macro sheets, ActiveX), optional ClamAV scan of every upload (fails closed), security headers, file-level refusals answered to email senders, daily audit-log anchors kept outside the database, encrypted backups (database + raw files) with an automatic restore test. See [OPERATIONS.md](OPERATIONS.md) for schedules, backup rules and the onboarding checklist.
 
+- **Setup screens (done):** Setup tab for admins and MIS officers: report types (name, cut-off, fields, SKU check, unique key, qty × price check), branches (rename, email-in address), and for admins users (add with a generated temporary password, change role or branch, deactivate, new password, reset two-step sign-in). Admins cannot change their own role or access.
+
 ### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
 4. Stock position report template
-5. Setup screens (branches, users, report fields) to cut onboarding time
+5. Stock reconciliation and KPI alerts (Phase 2), after a design partner is live

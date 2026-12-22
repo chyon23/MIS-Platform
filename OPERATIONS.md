@@ -37,14 +37,17 @@ On Windows, create each with Task Scheduler ("Start a program": the venv's `pyth
   3310 on 127.0.0.1, set `CLAMD_HOST=127.0.0.1`. While it is down, uploads are refused (fail closed).
 - Admins and approvers must turn on two-step sign-in at first login. Each authenticator code works once.
 - 5 failed sign-ins for one email (or 30 from one address) within 15 minutes block further tries for 15 minutes.
+- Lost phone: an admin uses "Reset two-step" in the Setup tab; an admin cannot reset, demote or deactivate themself.
 
 ## 4. Onboarding a design partner (target: 10 person-days or less)
 
 1. **Before day 1:** NDA and LOI signed (phase0/LOI_TEMPLATE.md); confirm only sales/stock data, no HR or ID data.
 2. **Company and admin:** `python -m app.bootstrap create-tenant "Company" admin@company.com`; admin sets up two-step sign-in.
-3. **Branches, users, report types:** via the API (`/docs`) until setup screens exist: branches, one submitter per
-   branch (with `branch_id`), MIS officer, approver (never the same person as the MIS officer).
-4. **Report fields and rules:** `PUT /report-types/{code}/fields` (types, required, min, `lookup: sku`, qty × price rule).
+3. **Branches, users, report types (Setup tab):** add branches, one submitter per branch, an MIS officer and an
+   approver (never the same person as the MIS officer). Hand each temporary password over in person or by phone.
+   Set `INTAKE_INBOX` (e.g. `mis@company.com`) so the Setup tab shows each branch's email-in address.
+4. **Report fields and rules (Setup tab):** field types, required, min/max, "must be in SKU list", unique key,
+   and the qty × price check.
 5. **Master data:** upload SKU list and this month's targets from the Master data tab (templates provided).
 6. **Formats:** ask each branch for one real file; set its format once on the mapping screen.
 7. **Recipients:** set the report's recipient list (admin, Reports tab).

@@ -23,7 +23,7 @@ def as_uuid(value: str, what: str) -> str:
     try:
         return str(uuid.UUID(value))
     except (ValueError, TypeError):
-        raise HTTPException(404 if what in ("submission", "report") else 422, f"Unknown {what}")
+        raise HTTPException(404 if what in ("submission", "report", "user") else 422, f"Unknown {what}")
 
 
 # ---------- shared by web upload and email-in ----------
@@ -125,6 +125,23 @@ def create_report_type(body: ReportTypeIn, user: User = Depends(require(*STAFF))
         audit.record(cur, user.tenant_id, user.id, "report_type.created", f"report_type:{body.code}",
                      body.model_dump(mode="json"))
     return {"code": body.code}
+
+
+class ReportTypePatch(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=200)
+    cutoff: dt.time | None = None
+
+
+@router.patch("/report-types/{code}")
+def update_report_type(code: str, body: ReportTypePatch, user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("UPDATE report_types SET name = coalesce(%s, name), cutoff = coalesce(%s, cutoff)"
+                    " WHERE code = %s RETURNING code", (body.name, body.cutoff, code))
+        if not cur.fetchone():
+            raise HTTPException(404, "Unknown report type")
+        audit.record(cur, user.tenant_id, user.id, "report_type.updated", f"report_type:{code}",
+                     body.model_dump(mode="json", exclude_none=True))
+    return {"code": code}
 
 
 @router.put("/report-types/{code}/fields")

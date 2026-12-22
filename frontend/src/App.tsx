@@ -3,6 +3,7 @@ import { api, clearToken, getToken, Me, ReportType } from "./api";
 import { Login, MfaSetup } from "./Auth";
 import { Masters } from "./Masters";
 import { Reports } from "./Reports";
+import { Setup } from "./Setup";
 import { Lang, LangContext, STRINGS } from "./i18n";
 import { StatusBoard } from "./StatusBoard";
 import { Upload } from "./Upload";
@@ -13,9 +14,11 @@ export default function App() {
   const [lang, setLang] = useState<Lang>((localStorage.getItem("mis_lang") as Lang) ?? "bn");
   const [me, setMe] = useState<Me | null>(null);
   const [reportTypes, setReportTypes] = useState<ReportType[]>([]);
-  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports">("board");
+  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "setup">("board");
   const [checked, setChecked] = useState(false);
   const t = STRINGS[lang];
+
+  const reloadTypes = useCallback(() => { api<ReportType[]>("/report-types").then(setReportTypes); }, []);
 
   const loadMe = useCallback(async () => {
     if (!getToken()) {
@@ -63,7 +66,7 @@ export default function App() {
     const canUpload = me.role === "admin" || me.role === "mis_officer";
     const canReports = canUpload || me.role === "approver";
     const tabs = [["board", t.tabBoard, true], ["upload", t.tabUpload, canUpload], ["masters", t.tabMasters, canUpload],
-                  ["reports", t.tabReports, canReports]] as const;
+                  ["reports", t.tabReports, canReports], ["setup", t.tabSetup, canUpload]] as const;
     body = (
       <>
         {canReports && (
@@ -76,6 +79,7 @@ export default function App() {
         {tab === "upload" && canUpload ? <Upload me={me} reportTypes={reportTypes} />
           : tab === "masters" && canUpload ? <Masters />
           : tab === "reports" && canReports ? <Reports me={me} reportTypes={reportTypes} />
+          : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} />
           : <StatusBoard me={me} reportTypes={reportTypes} />}
       </>
     );
