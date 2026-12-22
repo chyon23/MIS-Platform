@@ -4,7 +4,7 @@ import { issueText, serverText, useT } from "./i18n";
 
 type Kind = "skus" | "targets";
 interface UploadResult { saved: boolean; inserted?: number; updated?: number; issues: Issue[] }
-interface Sku { code: string; name: string; category: string | null; unit_price: string | null }
+interface Sku { code: string; name: string; category: string | null; unit_price: string | null; reorder_level: string | null }
 interface Target { branch_code: string; branch_name: string; amount: string | null }
 
 const money = (v: string | null) => (v === null ? "—" : Number(v).toLocaleString("en-IN"));
@@ -88,10 +88,10 @@ export function Masters() {
         </label>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>{t.skuCode}</th><th>{t.name}</th><th>{t.category}</th><th>{t.unitPrice}</th></tr></thead>
+            <thead><tr><th>{t.skuCode}</th><th>{t.name}</th><th>{t.category}</th><th>{t.unitPrice}</th><th>{t.reorderLevel}</th></tr></thead>
             <tbody>
               {skus.items.map((s) => (
-                <tr key={s.code}><td><b>{s.code}</b></td><td>{s.name}</td><td>{s.category ?? "—"}</td><td>{money(s.unit_price)}</td></tr>
+                <tr key={s.code}><td><b>{s.code}</b></td><td>{s.name}</td><td>{s.category ?? "—"}</td><td>{money(s.unit_price)}</td><td>{money(s.reorder_level)}</td></tr>
               ))}
             </tbody>
           </table>

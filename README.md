@@ -37,6 +37,7 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 - **Setup screens (done):** Setup tab for admins and MIS officers: report types (name, cut-off, fields, SKU check, unique key, qty × price check), branches (rename, email-in address), and for admins users (add with a generated temporary password, change role or branch, deactivate, new password, reset two-step sign-in). Admins cannot change their own role or access.
 
+- **Stock position report (done):** per branch: SKUs, stock value (SKU master prices), low stock (at or below the master's reorder level), out of stock, negative stock flagged as a data problem, SKUs not in the master, and value change since the branch's previous accepted closing (up to 7 days back). Same approval and distribution workflow; Excel (Stock, Alerts, Sources sheets) and PDF. The Reports tab picks the layout from the report's fields.
+
 ### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
-4. Stock position report template
-5. Stock reconciliation and KPI alerts (Phase 2), after a design partner is live
+4. Phase 2 (reconciliation, KPI alerts, first ERP connector) once a design partner is live

@@ -81,6 +81,8 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
         "branches_reported": reported, "branches_total": len(branches), "rows": rows,
         "total": {"today": _money(sum_today), "mtd": _money(sum_mtd), "target": _money(sum_target),
                   "mtd_target": _money(sum_mtd_target), "achievement_pct": None if total_ach is None else str(total_ach)},
+        "headline": (f"Today: {_money(sum_today)}   MTD: {_money(sum_mtd)}   "
+                     f"Achievement: {'—' if total_ach is None else total_ach}%"),
     }
     code = {b["id"]: b["code"] for b in branches}
     inputs = [{"submission_id": str(r["id"]), "branch": code.get(r["branch_id"]), "date": r["business_date"].isoformat(),

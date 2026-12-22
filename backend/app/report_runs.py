@@ -9,6 +9,7 @@ Controls (maker-checker):
 import datetime as dt
 import json
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -22,6 +23,7 @@ from .masters import XLSX
 from .notify import send_email
 from .portal import STAFF, as_uuid
 from .reports import RendererUnavailable, flash_html, flash_xlsx, render_pdf, sales_flash
+from .stock_report import stock_html, stock_position, stock_xlsx
 
 router = APIRouter(prefix="/reports")
 REVIEWERS = ("admin", "mis_officer", "approver")
@@ -44,17 +46,28 @@ def _run(cur, run_id: str, lock: bool = False) -> dict:
     return run
 
 
+TEMPLATES = {  # template -> (calculate, excel, html)
+    "sales_flash": (lambda cur, b: sales_flash(cur, b.report_type, b.business_date, b.amount_field), flash_xlsx, flash_html),
+    "stock_position": (lambda cur, b: stock_position(cur, b.report_type, b.business_date, b.sku_field, b.qty_field),
+                       stock_xlsx, stock_html),
+}
+
+
 class GenerateIn(BaseModel):
     report_type: str
     business_date: dt.date
+    template: Literal["sales_flash", "stock_position"] = "sales_flash"
     amount_field: str = "amount"
+    sku_field: str = "sku"
+    qty_field: str = "qty"
 
 
 @router.post("/runs", status_code=201)
 def generate(body: GenerateIn, user: User = Depends(require(*STAFF))):
     with tx(user.tenant_id, user.id) as cur:
         try:
-            result = sales_flash(cur, body.report_type, body.business_date, body.amount_field)
+            calculate, to_xlsx, to_html = TEMPLATES[body.template]
+            result = calculate(cur, body)
         except ValueError as e:
             raise HTTPException(422, str(e))
         cur.execute("SELECT id FROM report_types WHERE code = %s", (body.report_type,))
@@ -64,23 +77,25 @@ def generate(body: GenerateIn, user: User = Depends(require(*STAFF))):
                     " WHERE report_type_id = %s AND business_date = %s", (rt_id, body.business_date))
         version = cur.fetchone()["v"]
         now = dt.datetime.now(dt.timezone.utc)
-        data = flash_xlsx(result["summary"], result["inputs"], version, now)
+        data = to_xlsx(result["summary"], result["inputs"], version, now)
         digest = store(user.tenant_id, data)
         try:
-            pdf = render_pdf(flash_html(result["summary"], result["inputs"], version, now, digest))
+            pdf = render_pdf(to_html(result["summary"], result["inputs"], version, now, digest))
         except RendererUnavailable as e:
             raise HTTPException(503, str(e))  # no half-made report: try again when the renderer is up
         pdf_digest = store(user.tenant_id, pdf) if pdf else None
+        result["summary"].pop("all_alerts", None)  # full lists live in the files; the stored summary stays small
         cur.execute("UPDATE report_runs SET status = 'superseded' WHERE report_type_id = %s AND business_date = %s"
-                    " AND status = 'pending_approval'", (rt_id, body.business_date))
+                    " AND template = %s AND status = 'pending_approval'", (rt_id, body.business_date, body.template))
         cur.execute("INSERT INTO report_runs (tenant_id, template, report_type_id, business_date, version, sha256,"
                     " pdf_sha256, summary, inputs, generated_by, generated_at)"
-                    " VALUES (%s, 'sales_flash', %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-                    " RETURNING id", (user.tenant_id, rt_id, body.business_date, version, digest, pdf_digest,
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " RETURNING id", (user.tenant_id, body.template, rt_id, body.business_date, version, digest, pdf_digest,
                                       json.dumps(result["summary"]), json.dumps(result["inputs"]), user.id, now))
         run_id = cur.fetchone()["id"]
         audit.record(cur, user.tenant_id, user.id, "report.generated", f"report_run:{run_id}",
-                     {"report_type": body.report_type, "date": str(body.business_date), "version": version,
+                     {"report_type": body.report_type, "template": body.template, "date": str(body.business_date),
+                      "version": version,
                       "sha256": digest, "pdf_sha256": pdf_digest, "inputs": len(result["inputs"])})
     return {"id": str(run_id), "version": version, "sha256": digest, "pdf_sha256": pdf_digest,
             "status": "pending_approval"}
@@ -162,15 +177,14 @@ def distribute(run_id: str, user: User = Depends(require(*STAFF))):
         to = [r["email"] for r in cur.fetchall()]
         if not to:
             raise HTTPException(422, "No recipients set for this report")
-        cur.execute("SELECT 1 FROM report_runs WHERE report_type_id = %s AND business_date = %s AND status = 'distributed'",
-                    (run["report_type_id"], run["business_date"]))
+        cur.execute("SELECT 1 FROM report_runs WHERE report_type_id = %s AND business_date = %s AND template = %s"
+                    " AND status = 'distributed'", (run["report_type_id"], run["business_date"], run["template"]))
         revised = cur.fetchone() is not None
         s = run["summary"]
         subject = f"{'REVISED: ' if revised else ''}{run['report_name']} {run['business_date']} (v{run['version']})"
         body = (f"{s['title']} for {s['business_date']}.\n"
-                f"Branches reported today: {s['branches_reported']} of {s['branches_total']}.\n"
-                f"Today: {s['total']['today']}   MTD: {s['total']['mtd']}   "
-                f"Achievement: {s['total']['achievement_pct'] or '—'}%\n\n"
+                f"Branches reported: {s['branches_reported']} of {s['branches_total']}.\n"
+                f"{s.get('headline', '')}\n\n"
                 f"Approved by a second person. File SHA-256: {run['sha256']}\n")
         base = f"{run['report_code']}_{run['business_date']}_v{run['version']}"
         files = [(f"{base}.xlsx", load(user.tenant_id, run["sha256"]), XLSX)]

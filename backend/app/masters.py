@@ -24,8 +24,9 @@ KINDS = {
         "fields": [{"name": "code", "label": "Code", "type": "text", "required": True},
                    {"name": "name", "label": "Name", "type": "text", "required": True},
                    {"name": "category", "label": "Category", "type": "text"},
-                   {"name": "unit_price", "label": "Unit price", "type": "number", "min": 0}],
-        "example": ["A100", "Miniket rice 5kg", "Rice", 450],
+                   {"name": "unit_price", "label": "Unit price", "type": "number", "min": 0},
+                   {"name": "reorder_level", "label": "Reorder level", "type": "number", "min": 0}],
+        "example": ["A100", "Miniket rice 5kg", "Rice", 450, 20],
     },
     "targets": {
         "fields": [{"name": "branch_code", "label": "Branch code", "type": "text", "required": True},
@@ -105,17 +106,19 @@ async def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...),
         inserted = updated = 0
         for _, r in records:
             if kind == "skus":
-                cur.execute("""INSERT INTO skus (tenant_id, code, code_norm, name, category, unit_price)
-                               VALUES (%s, %s, %s, %s, %s, %s)
+                cur.execute("""INSERT INTO skus (tenant_id, code, code_norm, name, category, unit_price, reorder_level)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s)
                                ON CONFLICT (tenant_id, code_norm) DO UPDATE SET code = EXCLUDED.code,
                                    name = EXCLUDED.name,
                                    -- a column left out of the file keeps its current values
                                    category = CASE WHEN %s THEN EXCLUDED.category ELSE skus.category END,
                                    unit_price = CASE WHEN %s THEN EXCLUDED.unit_price ELSE skus.unit_price END,
+                                   reorder_level = CASE WHEN %s THEN EXCLUDED.reorder_level ELSE skus.reorder_level END,
                                    active = true, updated_at = now()
                                RETURNING (xmax = 0) AS inserted""",
                             (user.tenant_id, r["code"].strip(), code_norm(r["code"]), r["name"], r["category"],
-                             r["unit_price"], "category" in columns, "unit_price" in columns))
+                             r["unit_price"], r.get("reorder_level"), "category" in columns, "unit_price" in columns,
+                             "reorder_level" in columns))
             else:
                 cur.execute("""INSERT INTO targets (tenant_id, branch_id, month, amount) VALUES (%s, %s, %s, %s)
                                ON CONFLICT (tenant_id, branch_id, month) DO UPDATE SET amount = EXCLUDED.amount,
@@ -137,7 +140,7 @@ def list_skus(q: str = "", user: User = Depends(current_user)):
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("SELECT count(*) AS n FROM skus WHERE active")
         total = cur.fetchone()["n"]
-        cur.execute("SELECT code, name, category, unit_price FROM skus WHERE active"
+        cur.execute("SELECT code, name, category, unit_price, reorder_level FROM skus WHERE active"
                     " AND (code_norm LIKE %s OR name ILIKE %s) ORDER BY code_norm LIMIT 200",
                     (f"%{code_norm(q)}%", f"%{q.strip()}%"))
         return {"total": total, "items": cur.fetchall()}

@@ -8,13 +8,28 @@ interface FlashRow {
   today: string | null; mtd: string; days_reported: number; target: string | null; mtd_target: string | null;
   achievement_pct: string | null;
 }
+interface FlashSummary {
+  branches_reported: number; branches_total: number; rows: FlashRow[];
+  total: { today: string; mtd: string; target: string; mtd_target: string; achievement_pct: string | null };
+}
+interface StockRow {
+  branch_code: string; branch_name: string; day_status: FlashRow["day_status"]; sku_count?: number; qty?: string;
+  value?: string; unpriced?: number; low?: number; zero?: number; negative?: number; unknown?: number;
+  prev_date?: string | null; value_change?: string | null;
+}
+interface StockSummary {
+  branches_reported: number; branches_total: number; rows: StockRow[]; alerts_total: number;
+  alerts: { branch_code: string; sku: string; name: string | null; qty: string; reorder_level: string | null;
+            kind: "negative" | "zero" | "low" }[];
+  total: { qty: string; value: string; low: number; zero: number; negative: number; unknown: number };
+}
+type Template = "sales_flash" | "stock_position";
 interface Run {
-  id: string; version: number; status: RunStatus; sha256: string; pdf_sha256: string | null; generated_at: string;
-  generated_by: string;
+  id: string; template: Template; version: number; status: RunStatus; sha256: string; pdf_sha256: string | null;
+  generated_at: string; generated_by: string;
   decided_at: string | null; decided_by: string | null; decision_note: string | null; distributed_at: string | null;
   recipients: string[] | null;
-  summary: { branches_reported: number; branches_total: number; rows: FlashRow[];
-             total: { today: string; mtd: string; target: string; mtd_target: string; achievement_pct: string | null } };
+  summary: FlashSummary | StockSummary;
 }
 
 const num = (v: string | null) => (v === null ? "—" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
@@ -22,9 +37,106 @@ const TONE: Record<RunStatus, string> = {
   pending_approval: "late", approved: "on_time", distributed: "on_time", rejected: "missing", superseded: "pending",
 };
 
+// A report type with a quantity but no amount is a stock report; otherwise a sales flash.
+const guessTemplate = (rt?: ReportType): Template =>
+  rt && rt.fields.some((f) => f.name === "qty") && !rt.fields.some((f) => f.name === "amount") ? "stock_position" : "sales_flash";
+
+function FlashFigures({ s, open }: { s: FlashSummary; open: boolean }) {
+  const t = useT();
+  return (
+    <>
+      <p>
+        <b>{s.branches_reported}/{s.branches_total}</b> {t.branchesReported} · {t.todayTotal} <b>{num(s.total.today)}</b> ·
+        MTD <b>{num(s.total.mtd)}</b> · {t.achievement} <b>{s.total.achievement_pct ?? "—"}%</b>
+      </p>
+      {open && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr><th>{t.colBranch}</th><th>{t.todayTotal}</th><th>MTD</th><th>{t.days}</th>
+                <th>{t.targetAmount}</th><th>{t.mtdTarget}</th><th>{t.achievement}</th></tr>
+            </thead>
+            <tbody>
+              {s.rows.map((r) => (
+                <tr key={r.branch_code} className={r.day_status === "accepted" ? "" : "missing"}>
+                  <td><b>{r.branch_code}</b> <span className="muted">{r.branch_name}</span></td>
+                  <td>{r.day_status === "accepted" ? num(r.today)
+                    : <span className="badge missing">{r.day_status === "missing" ? t.missing : t.notAccepted}</span>}</td>
+                  <td>{num(r.mtd)}</td><td>{r.days_reported}</td><td>{num(r.target)}</td>
+                  <td>{num(r.mtd_target)}</td><td>{r.achievement_pct ? `${r.achievement_pct}%` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function StockFigures({ s, open }: { s: StockSummary; open: boolean }) {
+  const t = useT();
+  const tone = { negative: "missing", zero: "late", low: "pending" } as const;
+  return (
+    <>
+      <p>
+        <b>{s.branches_reported}/{s.branches_total}</b> {t.branchesReported} · {t.stockValue} <b>{num(s.total.value)}</b> ·
+        {" "}{t.low} <b>{s.total.low}</b> · {t.outOfStock} <b>{s.total.zero}</b> ·
+        {" "}{t.negativeStock} <b className={s.total.negative ? "flag-text" : ""}>{s.total.negative}</b>
+      </p>
+      {open && (
+        <>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr><th>{t.colBranch}</th><th>SKU</th><th>{t.stockValue}</th><th>{t.low}</th><th>{t.outOfStock}</th>
+                  <th>{t.negativeStock}</th><th>{t.notInList}</th><th>{t.valueChange}</th></tr>
+              </thead>
+              <tbody>
+                {s.rows.map((r) => (
+                  <tr key={r.branch_code} className={r.day_status === "accepted" ? "" : "missing"}>
+                    <td><b>{r.branch_code}</b> <span className="muted">{r.branch_name}</span></td>
+                    {r.day_status === "accepted" ? (
+                      <>
+                        <td>{r.sku_count}</td><td>{num(r.value ?? null)}</td><td>{r.low}</td><td>{r.zero}</td>
+                        <td>{r.negative ? <span className="badge missing">{r.negative}</span> : 0}</td><td>{r.unknown}</td>
+                        <td>{r.value_change ? num(r.value_change) : "—"}</td>
+                      </>
+                    ) : (
+                      <td colSpan={7}><span className="badge missing">{r.day_status === "missing" ? t.missing : t.notAccepted}</span></td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {s.alerts.length > 0 && (
+            <div className="table-wrap">
+              <h3>{t.stockAlerts} ({s.alerts_total})</h3>
+              <table>
+                <thead><tr><th>{t.colBranch}</th><th>SKU</th><th>{t.name}</th><th>{t.closingQty}</th><th>{t.reorderLevel}</th><th /></tr></thead>
+                <tbody>
+                  {s.alerts.map((a, i) => (
+                    <tr key={i}>
+                      <td>{a.branch_code}</td><td><b>{a.sku}</b></td><td>{a.name ?? <span className="muted">{t.notInList}</span>}</td>
+                      <td>{num(a.qty)}</td><td>{num(a.reorder_level)}</td>
+                      <td><span className={`badge ${tone[a.kind]}`}>{t[`alert_${a.kind}`]}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
   const [reportType, setReportType] = useState(reportTypes[0]?.code ?? "");
+  const [template, setTemplate] = useState<Template>(guessTemplate(reportTypes[0]));
   const [date, setDate] = useState(today());
   const [runs, setRuns] = useState<Run[]>([]);
   const [open, setOpen] = useState<string | null>(null);
@@ -75,7 +187,11 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
         <div className="row">
           <label>
             {t.reportType}
-            <select value={reportType} onChange={(e) => { setReportType(e.target.value); setOpen(null); }}>
+            <select value={reportType} onChange={(e) => {
+              setReportType(e.target.value);
+              setTemplate(guessTemplate(reportTypes.find((rt) => rt.code === e.target.value)));
+              setOpen(null);
+            }}>
               {reportTypes.map((rt) => <option key={rt.code} value={rt.code}>{rt.name}</option>)}
             </select>
           </label>
@@ -84,7 +200,16 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
             <input type="date" value={date} max={today()} onChange={(e) => { setDate(e.target.value); setOpen(null); }} />
           </label>
           {isStaff && (
-            <button type="button" onClick={() => act("/reports/runs", { report_type: reportType, business_date: date },
+            <label>
+              {t.layout}
+              <select value={template} onChange={(e) => setTemplate(e.target.value as Template)}>
+                <option value="sales_flash">{t.tpl_sales_flash}</option>
+                <option value="stock_position">{t.tpl_stock_position}</option>
+              </select>
+            </label>
+          )}
+          {isStaff && (
+            <button type="button" onClick={() => act("/reports/runs", { report_type: reportType, business_date: date, template },
                                                        t.generated).then(() => setOpen(null))}>
               {t.generate}
             </button>
@@ -97,12 +222,12 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
       {runs.length === 0 && <p className="card muted">{t.noRuns}</p>}
       {runs.map((run) => {
         const mine = run.generated_by === me.email;
-        const s = run.summary;
         return (
           <section key={run.id} className="card">
             <div className="row spread">
               <h2>
-                {t.version} {run.version} <span className={`badge ${TONE[run.status]}`}>{t[`run_${run.status}`]}</span>
+                {t[`tpl_${run.template}`]} · {t.version} {run.version}{" "}
+                <span className={`badge ${TONE[run.status]}`}>{t[`run_${run.status}`]}</span>
               </h2>
               <button type="button" className="link" onClick={() => setOpen(open === run.id ? null : run.id)}>
                 {open === run.id ? t.hide : t.show}
@@ -114,32 +239,9 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
               {run.decision_note && <> · “{run.decision_note}”</>}
               {run.distributed_at && <> · {t.sentTo} {run.recipients?.join(", ")} · {time(run.distributed_at)}</>}
             </p>
-            <p>
-              <b>{s.branches_reported}/{s.branches_total}</b> {t.branchesReported} · {t.todayTotal} <b>{num(s.total.today)}</b> ·
-              MTD <b>{num(s.total.mtd)}</b> · {t.achievement} <b>{s.total.achievement_pct ?? "—"}%</b>
-            </p>
-
-            {open === run.id && (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr><th>{t.colBranch}</th><th>{t.todayTotal}</th><th>MTD</th><th>{t.days}</th>
-                      <th>{t.targetAmount}</th><th>{t.mtdTarget}</th><th>{t.achievement}</th></tr>
-                  </thead>
-                  <tbody>
-                    {s.rows.map((r) => (
-                      <tr key={r.branch_code} className={r.day_status === "accepted" ? "" : "missing"}>
-                        <td><b>{r.branch_code}</b> <span className="muted">{r.branch_name}</span></td>
-                        <td>{r.day_status === "accepted" ? num(r.today)
-                          : <span className="badge missing">{r.day_status === "missing" ? t.missing : t.notAccepted}</span>}</td>
-                        <td>{num(r.mtd)}</td><td>{r.days_reported}</td><td>{num(r.target)}</td>
-                        <td>{num(r.mtd_target)}</td><td>{r.achievement_pct ? `${r.achievement_pct}%` : "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+            {run.template === "stock_position"
+              ? <StockFigures s={run.summary as StockSummary} open={open === run.id} />
+              : <FlashFigures s={run.summary as FlashSummary} open={open === run.id} />}
 
             <div className="row actions">
               <button type="button" className="secondary"

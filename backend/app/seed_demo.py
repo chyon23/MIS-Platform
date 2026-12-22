@@ -97,6 +97,36 @@ def seed(owner_url: str) -> None:
                         " ((now() AT TIME ZONE 'Asia/Dhaka')::date + %s::time) AT TIME ZONE 'Asia/Dhaka') RETURNING id",
                         (tenant_id, ids[code], rt["daily_sales"], f"{code}_sales.{kind}", kind, digest, len(data), hhmm))
             process(cur, tenant_id, cur.fetchone()["id"], notify=False)
+
+        # Stock: SKU master with prices and reorder levels, and closing stock for yesterday and today.
+        cur.executemany("INSERT INTO skus (tenant_id, code, code_norm, name, category, unit_price, reorder_level)"
+                        " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                        [(tenant_id, c, c, n, cat, p, r) for c, n, cat, p, r in (
+                            ("A100", "Miniket rice 5kg", "Rice", 450, 20), ("B200", "Soybean oil 1L", "Oil", 190, 10),
+                            ("C300", "Red lentils 1kg", "Lentils", 130, 15))])
+        cur.execute("UPDATE report_types SET fields = %s, key_fields = '{sku}' WHERE code = 'stock'",
+                    (json.dumps([{"name": "sku", "label": "SKU", "type": "text", "required": True, "lookup": "sku"},
+                                 {"name": "qty", "label": "Closing qty", "type": "number", "required": True}]),))
+        for code in ("D01", "D02", "D03"):
+            cur.execute("INSERT INTO mappings (tenant_id, branch_id, report_type_id, version, sheet, header_row, columns)"
+                        " VALUES (%s, %s, %s, 1, NULL, 1, %s)",
+                        (tenant_id, ids[code], rt["stock"], json.dumps({"sku": "SKU", "qty": "Closing qty"})))
+        stock_files = [
+            ("D01", 1, "SKU,Closing qty\nA100,60\nB200,25\nC300,40\n"),
+            ("D01", 0, "SKU,Closing qty\nA100,48\nB200,8\nC300,31\n"),     # B200 below its reorder level
+            ("D02", 1, "SKU,Closing qty\nA100,30\nB200,14\nC300,12\n"),
+            ("D02", 0, "SKU,Closing qty\nA100,22\nB200,0\nC300,-3\n"),     # out of stock, and a negative to check
+            ("D03", 0, "SKU,Closing qty\nA100,75\nB200,40\nC300,18\n"),
+        ]
+        for code, days_ago, text in stock_files:
+            data = text.encode()
+            digest = store(tenant_id, data)
+            cur.execute("INSERT INTO submissions (tenant_id, branch_id, report_type_id, business_date, original_name,"
+                        " file_kind, sha256, size_bytes, channel, received_at)"
+                        " VALUES (%s, %s, %s, (now() AT TIME ZONE 'Asia/Dhaka')::date - %s, %s, 'csv', %s, %s, 'web',"
+                        " now() - make_interval(days => %s)) RETURNING id",
+                        (tenant_id, ids[code], rt["stock"], days_ago, f"{code}_stock.csv", digest, len(data), days_ago))
+            process(cur, tenant_id, cur.fetchone()["id"], notify=False)
     print(f"Demo tenant created. Logins: admin@demo.local, mis@demo.local, d01@demo.local / {PASSWORD}")
 
 

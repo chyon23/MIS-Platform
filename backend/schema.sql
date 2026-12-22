@@ -164,6 +164,8 @@ CREATE TABLE IF NOT EXISTS targets (
 );
 
 -- Cross-field checks per report type, e.g. [{"type":"product","fields":["qty","price"],"equals":"amount"}]
+ALTER TABLE skus ADD COLUMN IF NOT EXISTS reorder_level numeric(14,2);  -- stock at or below this is "low"
+
 ALTER TABLE report_types ADD COLUMN IF NOT EXISTS rules jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 -- ---------- reports, approval, distribution ----------
@@ -190,7 +192,9 @@ CREATE TABLE IF NOT EXISTS report_runs (
     UNIQUE (tenant_id, report_type_id, business_date, version)
 );
 
-ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS pdf_sha256 text;  -- NULL when no PDF renderer is configured
+ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS pdf_sha256 text;
+ALTER TABLE report_runs DROP CONSTRAINT IF EXISTS report_runs_template_check;
+ALTER TABLE report_runs ADD CONSTRAINT report_runs_template_check CHECK (template IN ('sales_flash','stock_position'));  -- NULL when no PDF renderer is configured
 
 -- Who receives a report type's approved reports.
 CREATE TABLE IF NOT EXISTS report_recipients (
