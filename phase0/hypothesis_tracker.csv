@@ -1,0 +1,11 @@
+id,hypothesis,pass_signal,kill_signal,interviews_supporting,interviews_against,status,notes
+H1,MIS teams at multi-branch firms spend >=1 h/day collecting chasing and standardising branch files,>=60% describe it unprompted with a time estimate,Most sources already come from one ERP/POS export,0,0,open,
+H2,Missing/late submissions and format variation are a top-3 pain,Ranked top-3 by >=50%,Ranked below dashboards/analysis,0,0,open,
+H3,Management pays for approved audited reports (control) not just time saved,Interviewees cite past wrong-number or wrong-recipient incidents,No incidents; 'we trust our MIS person',0,0,open,
+H4,Mid-tier chains (10-100 units) pay BDT 8000-40000/month + onboarding fee,>=3 LOIs or paid pilots in this band,Acceptable price < BDT 5000/month,0,0,open,
+H5,Branch staff will upload via portal/email instead of WhatsApp,Branch managers accept in pilot; >=80% via product by week 4,Persistent WhatsApp-only behaviour,0,0,open,
+H6,Bangladesh-hosted cloud SaaS is acceptable to retail/distribution buyers,No on-prem demand from target segment,On-prem demanded by most,0,0,open,
+H7,Reconciliation (POS vs ERP vs bank/EFD) is the next most valuable module,Top-2 pain for finance heads,Ranked low,0,0,open,
+H8,FMCG/pharma distributors share the same pain,>=3 distributor interviews confirm,Their DMS already consolidates,0,0,open,
+H9,ERP/POS vendors or Tally/Odoo partners would refer or resell,>=1 partner agrees to co-pilot,Vendors see it as competition,0,0,open,
+H10,Power BI users want us to feed Power BI not replace it,Majority prefer 'feed Power BI',Majority want built-in dashboards,0,0,open,
