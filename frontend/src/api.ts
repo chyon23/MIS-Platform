@@ -1,0 +1,65 @@
+// Thin fetch wrapper. The token lives in sessionStorage, so it is gone when the tab closes.
+const TOKEN_KEY = "mis_token";
+
+export const getToken = () => sessionStorage.getItem(TOKEN_KEY);
+export const setToken = (t: string) => sessionStorage.setItem(TOKEN_KEY, t);
+export const clearToken = () => sessionStorage.removeItem(TOKEN_KEY);
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request(path: string, opts: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(opts.headers);
+  const token = getToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (opts.body && !(opts.body instanceof FormData)) headers.set("Content-Type", "application/json");
+  const res = await fetch(`/api${path}`, { ...opts, headers });
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      const body = await res.json();
+      message = typeof body.detail === "string" ? body.detail : body.detail?.[0]?.msg ?? message;
+    } catch {
+      /* non-JSON error body */
+    }
+    if (res.status === 401 && path !== "/auth/login") {
+      clearToken();
+      window.dispatchEvent(new Event("mis-logout"));
+    }
+    throw new ApiError(res.status, message);
+  }
+  return res;
+}
+
+export const api = async <T,>(path: string, opts?: RequestInit): Promise<T> => (await request(path, opts)).json();
+
+export async function download(path: string, fallbackName: string) {
+  const res = await request(path);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ---- API shapes ----
+export type Role = "admin" | "mis_officer" | "approver" | "submitter" | "viewer";
+export interface Me { id: string; email: string; role: Role; branch_id: string | null; mfa: boolean }
+export interface ReportType { code: string; name: string; cutoff: string; timezone: string }
+export interface Branch { id: string; code: string; name: string }
+export type Status = "on_time" | "late" | "missing" | "pending";
+export interface BoardRow {
+  branch_id: string; branch_code: string; branch_name: string; submission_id: string | null;
+  first_at: string | null; last_at: string | null; versions: number; status: Status;
+}
+export interface Board {
+  report_type: string; business_date: string; cutoff: string; timezone: string;
+  received: number; expected: number; summary: string; branches: BoardRow[];
+}
+export interface Submission {
+  id: string; branch: string; original_name: string; file_kind: string; size_bytes: number;
+  channel: "web" | "email"; received_at: string;
+}

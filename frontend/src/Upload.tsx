@@ -1,0 +1,126 @@
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { api, Board, Branch, Me, ReportType, Submission } from "./api";
+import { serverText, time, today, useT } from "./i18n";
+import { StatusBadge } from "./StatusBoard";
+
+export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
+  const t = useT();
+  const isSubmitter = me.role === "submitter";
+  const [reportType, setReportType] = useState(reportTypes[0]?.code ?? "");
+  const [date, setDate] = useState(today());
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchId, setBranchId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ kind: "ok" | "late" | "error"; text: string } | null>(null);
+  const [files, setFiles] = useState<Submission[]>([]);
+  const [own, setOwn] = useState<Record<string, Board>>({});
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!isSubmitter) api<Branch[]>("/branches").then((b) => { setBranches(b); setBranchId(b[0]?.id ?? ""); });
+  }, [isSubmitter]);
+
+  const refresh = useCallback(() => {
+    if (!reportType) return;
+    const q = new URLSearchParams({ report_type: reportType, business_date: date });
+    api<Submission[]>(`/submissions?${q}`).then(setFiles).catch(() => setFiles([]));
+    if (isSubmitter)
+      Promise.all(reportTypes.map((rt) =>
+        api<Board>(`/status?${new URLSearchParams({ report_type: rt.code, business_date: date })}`)))
+        .then((boards) => setOwn(Object.fromEntries(boards.map((b) => [b.report_type, b]))));
+  }, [reportType, date, isSubmitter, reportTypes]);
+
+  useEffect(refresh, [refresh]);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const file = fileInput.current?.files?.[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append("report_type", reportType);
+    form.append("business_date", date);
+    if (!isSubmitter) form.append("branch_id", branchId);
+    form.append("file", file);
+    setBusy(true);
+    setResult(null);
+    try {
+      const r = await api<{ late: boolean }>("/submissions", { method: "POST", body: form });
+      setResult(r.late ? { kind: "late", text: t.receivedLate } : { kind: "ok", text: t.receivedOnTime });
+      fileInput.current!.value = "";
+      refresh();
+    } catch (err) {
+      setResult({ kind: "error", text: serverText(t, err instanceof Error ? err.message : String(err)) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!reportTypes.length) return <p className="card">{t.noReportTypes}</p>;
+  const selected = reportTypes.find((rt) => rt.code === reportType);
+
+  return (
+    <div className="stack">
+      {isSubmitter && (
+        <section className="card">
+          <h2>{t.yourStatus}</h2>
+          <ul className="own-status">
+            {reportTypes.map((rt) => {
+              const row = own[rt.code]?.branches[0];
+              return (
+                <li key={rt.code}>
+                  <span>{rt.name} <small>({t.cutoff} {rt.cutoff.slice(0, 5)})</small></span>
+                  {row ? <StatusBadge status={row.status} /> : <span className="muted">…</span>}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      <form className="card" onSubmit={submit}>
+        <h2>{t.tabUpload}</h2>
+        <div className="row">
+          <label>
+            {t.reportType}
+            <select value={reportType} onChange={(e) => setReportType(e.target.value)}>
+              {reportTypes.map((rt) => <option key={rt.code} value={rt.code}>{rt.name}</option>)}
+            </select>
+          </label>
+          <label>
+            {t.date}
+            <input type="date" value={date} max={today()} required onChange={(e) => setDate(e.target.value)} />
+          </label>
+          {!isSubmitter && (
+            <label>
+              {t.branch}
+              <select value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                {branches.map((b) => <option key={b.id} value={b.id}>{b.code} · {b.name}</option>)}
+              </select>
+            </label>
+          )}
+        </div>
+        {selected && <p className="muted">{t.cutoff}: {selected.cutoff.slice(0, 5)} ({selected.timezone})</p>}
+        <label>
+          {t.file}
+          <input ref={fileInput} type="file" required accept=".xlsx,.xls,.csv" />
+        </label>
+        {result && <p className={`msg ${result.kind}`} role="status">{result.text}</p>}
+        <button disabled={busy}>{busy ? t.uploading : t.upload}</button>
+      </form>
+
+      <section className="card">
+        <h2>{t.todaysFiles}</h2>
+        {files.length === 0 ? <p className="muted">{t.noFiles}</p> : (
+          <ul className="files">
+            {files.map((f) => (
+              <li key={f.id}>
+                <span>{!isSubmitter && <b>{f.branch} </b>}{f.original_name}</span>
+                <small className="muted">{time(f.received_at)} · {t.via} {f.channel}</small>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}

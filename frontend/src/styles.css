@@ -1,0 +1,98 @@
+:root {
+  --ink: #1d232a;
+  --muted: #5f6b76;
+  --line: #dde2e6;
+  --bg: #f4f5f2;
+  --card: #ffffff;
+  --accent: #155e63;
+  --accent-ink: #ffffff;
+  --missing: #b42318;  --missing-bg: #fdecea;
+  --late: #8a5300;     --late-bg: #fff3dc;
+  --pending: #4b5563;  --pending-bg: #eef0f2;
+  --on_time: #18663a;  --on_time-bg: #e4f4ea;
+  font-family: "Noto Sans Bengali", "Hind Siliguri", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  line-height: 1.5;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+h1 { font-size: 1.35rem; margin: 0 0 1rem; }
+h2 { font-size: 1.05rem; margin: 0 0 0.75rem; }
+small, .muted { color: var(--muted); }
+
+.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.75rem 1.25rem; background: var(--card); border-bottom: 1px solid var(--line);
+}
+.brand { font-weight: 700; letter-spacing: 0.01em; }
+.top-actions { display: flex; align-items: center; gap: 0.5rem; }
+.who { font-size: 0.9rem; }
+@media (max-width: 560px) { .who { display: none; } }
+
+main { max-width: 960px; margin: 0 auto; padding: 1.25rem; }
+.stack { display: grid; gap: 1rem; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; }
+.narrow { max-width: 420px; margin: 2rem auto; }
+
+label { display: grid; gap: 0.3rem; font-size: 0.9rem; font-weight: 600; margin-bottom: 0.9rem; }
+input, select {
+  font: inherit; font-weight: 400; padding: 0.55rem 0.65rem; border: 1px solid #c3cad1; border-radius: 6px;
+  background: #fff; min-height: 44px;
+}
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 3px solid #7cc4c8; outline-offset: 1px; }
+.row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
+.row label { flex: 1 1 180px; }
+.row > button { margin-bottom: 0.9rem; }
+
+button {
+  font: inherit; font-weight: 600; min-height: 44px; padding: 0.5rem 1rem; border-radius: 6px;
+  border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); cursor: pointer;
+}
+button:disabled { opacity: 0.6; cursor: default; }
+button.secondary { background: transparent; color: var(--accent); }
+button.link { background: none; border: none; color: var(--accent); padding: 0; min-height: 0; text-decoration: underline; }
+
+.tabs { display: flex; gap: 0.25rem; margin-bottom: 1rem; }
+.tabs button { background: transparent; color: var(--ink); border-color: var(--line); }
+.tabs button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+.msg { padding: 0.6rem 0.8rem; border-radius: 6px; font-weight: 600; }
+.msg.ok { background: var(--on_time-bg); color: var(--on_time); }
+.msg.late { background: var(--late-bg); color: var(--late); }
+.msg.error { background: var(--missing-bg); color: var(--missing); }
+
+.secret {
+  font-family: ui-monospace, Consolas, monospace; font-size: 1.15rem; letter-spacing: 0.08em;
+  background: var(--bg); padding: 0.75rem; border-radius: 6px; word-break: break-all;
+}
+
+.badge {
+  display: inline-block; padding: 0.15rem 0.55rem; border-radius: 999px; font-size: 0.8rem; font-weight: 700;
+  white-space: nowrap;
+}
+.badge.missing { color: var(--missing); background: var(--missing-bg); }
+.badge.late { color: var(--late); background: var(--late-bg); }
+.badge.pending { color: var(--pending); background: var(--pending-bg); }
+.badge.on_time { color: var(--on_time); background: var(--on_time-bg); }
+
+.summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1.5rem; margin: 0.5rem 0 1rem; }
+.summary p { margin: 0; }
+.big { font-size: 2rem; font-variant-numeric: tabular-nums; }
+.big span { font-size: 1rem; color: var(--muted); }
+.counts { display: flex; gap: 0.75rem; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+th, td { text-align: left; padding: 0.6rem 0.5rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+tr.missing td:first-child { box-shadow: inset 3px 0 0 var(--missing); }
+tr.late td:first-child { box-shadow: inset 3px 0 0 var(--late); }
+
+.own-status, .files { list-style: none; margin: 0; padding: 0; }
+.own-status li, .files li {
+  display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+  padding: 0.6rem 0; border-bottom: 1px solid var(--line);
+}
+.own-status li:last-child, .files li:last-child { border-bottom: none; }
