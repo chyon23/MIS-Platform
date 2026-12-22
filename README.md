@@ -34,5 +34,5 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 - **WP4 reports and approval (Excel done, PDF pending):** daily sales flash per branch: today, month to date, days reported, monthly target, pro-rata MTD target, achievement %. Decimal arithmetic; a branch without an accepted file shows MISSING or NOT ACCEPTED, never 0. Excel output with a Sources sheet (file, sha256, mapping version for every figure). Maker-checker approval: the maker can never approve, approval names the exact file hash, regenerating supersedes a pending version. Only approved reports can be emailed, only to the report type's recipient list; a later correction is sent as REVISED. Reports tab for MIS and approvers.
 
 ### Next work packages (DEVELOPMENT_ROADMAP.md §3.5)
-4. PDF output (needs a Bangla-capable renderer, see below), stock position template
+4. PDF output (needs a renderer that shapes Bangla text: WeasyPrint in a Linux container, or fpdf2 + HarfBuzz; decision pending), stock position template
 5. Upload hardening, backups, pilot onboarding
