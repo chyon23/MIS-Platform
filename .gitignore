@@ -9,3 +9,6 @@ anchors/
 backups/
 .env.prod
 .env.owner
+
+# Office lock files (a document is open)
+~$*
