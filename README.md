@@ -1,9 +1,11 @@
 # MIS Platform
 
-Research and planning for an MIS Department Intelligence & Automation Platform.
+An MIS layer for Bangladeshi businesses: branches send their daily files (web, email, Tally connector), the platform checks them, builds approved reports, KPIs and alerts, per ready business model (retail, distributor, garments, restaurant).
 Standalone project: no code or data dependency on any other project.
 
-Current stage: research (see `research/`). No application code yet.
+Current stage: MVP built and tested with demo companies; next is pilots with real customers. Research is in `research/`.
+
+**Try it on a new computer:** needs Git, Docker Desktop, Python 3.13 and Node.js (LTS). Follow "Run locally" below; to see demo data, run `seed_companies` and sign in as `mis@shapla-demo.local` / `demo-pass-123`.
 
 ## Phase 1 (MVP), in progress
 
