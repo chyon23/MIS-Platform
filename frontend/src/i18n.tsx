@@ -6,6 +6,7 @@ export type Lang = "bn" | "en";
 const en = {
   lang: "en" as Lang,
   appName: "MIS Portal",
+  welcome: "Welcome back,", grpDaily: "Daily work", grpAnalysis: "Analysis", grpAdmin: "Administration", filterAll: "All", statExpected: "Expected", statReceived: "Received",
   signIn: "Sign in", email: "Email", password: "Password", code: "6-digit code from your authenticator app",
   signOut: "Sign out", language: "বাংলা",
   mfaTitle: "Turn on two-step sign-in",
@@ -181,6 +182,7 @@ const en = {
 const bn: typeof en = {
   lang: "bn",
   appName: "MIS পোর্টাল",
+  welcome: "স্বাগতম,", grpDaily: "প্রতিদিনের কাজ", grpAnalysis: "বিশ্লেষণ", grpAdmin: "পরিচালনা", filterAll: "সব", statExpected: "প্রত্যাশিত", statReceived: "জমা হয়েছে",
   signIn: "সাইন ইন", email: "ইমেইল", password: "পাসওয়ার্ড", code: "Authenticator অ্যাপের ৬ অঙ্কের কোড",
   signOut: "সাইন আউট", language: "English",
   mfaTitle: "দুই ধাপের সাইন-ইন চালু করুন",

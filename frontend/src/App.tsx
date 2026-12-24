@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { api, ApiError, clearToken, getAiStatus, getToken, Me, ReportType } from "./api";
 import { ChangePassword, Login, MfaSetup } from "./Auth";
 import { Audit } from "./Audit";
@@ -84,9 +84,10 @@ export default function App() {
   else {
     const canUpload = me.role === "admin" || me.role === "mis_officer";
     const canReports = canUpload || me.role === "approver";
-    const tabs = [["board", t.tabBoard, true], ["upload", t.tabUpload, canUpload], ["masters", t.tabMasters, canUpload],
-                  ["dash", t.tabDash, true], ["kpi", t.tabKpi, true], ["ask", t.tabAsk, aiOn], ["reports", t.tabReports, canReports], ["recon", t.tabRecon, canReports],
-                  ["setup", t.tabSetup, canUpload], ["audit", t.tabAudit, me.role === "admin"]] as const;
+    const tabs = [["board", t.tabBoard, true, t.grpDaily], ["upload", t.tabUpload, canUpload, t.grpDaily], ["masters", t.tabMasters, canUpload, t.grpDaily],
+                  ["dash", t.tabDash, true, t.grpAnalysis], ["kpi", t.tabKpi, true, t.grpAnalysis], ["ask", t.tabAsk, aiOn, t.grpAnalysis],
+                  ["reports", t.tabReports, canReports, t.grpAnalysis], ["recon", t.tabRecon, canReports, t.grpAnalysis],
+                  ["setup", t.tabSetup, canUpload, t.grpAdmin], ["audit", t.tabAudit, me.role === "admin", t.grpAdmin]] as const;
     const shown = tabs.filter(([, , ok]) => ok);
     const title = shown.find(([key]) => key === tab)?.[1] ?? t.tabBoard;
     const page = (
@@ -109,10 +110,14 @@ export default function App() {
         <div className="shell">
           <aside className="sidebar">
             <span className="brand">{t.appName}</span>
+            <p className="welcome">{t.welcome}<b>{me.email.split("@")[0]}</b><small>{roleName}</small></p>
             <nav aria-label="sections">
-              {shown.map(([key, label]) => (
-                <button key={key} className={tab === key ? "active" : ""} aria-current={tab === key ? "page" : undefined}
-                        onClick={() => setTab(key)}>{label}</button>
+              {shown.map(([key, label, , group], i) => (
+                <Fragment key={key}>
+                  {group !== shown[i - 1]?.[3] && <span className="nav-group">{group}</span>}
+                  <button className={tab === key ? "active" : ""} aria-current={tab === key ? "page" : undefined}
+                          onClick={() => setTab(key)}>{label}</button>
+                </Fragment>
               ))}
             </nav>
             <div className="side-user">
