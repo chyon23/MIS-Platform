@@ -235,7 +235,7 @@ export function Dashboard() {
                 <button type="button" className="link kpi-name" aria-pressed={k.code === picked}>{k.name}</button>
                 <span className="hero">{fmt(v, k.unit)}</span>
                 <small className="muted">{d ? `${t.latest}: ${short(d)}` : t.noData}</small>
-                <LineChart dates={k.dates} series={[{ key: "total", label: t.total, color: PALETTE[0], values: k.total.map(num) }]}
+                <LineChart dates={k.dates} series={[{ key: "total", label: t.total, color: "#1d232a", values: k.total.map(num) }]}
                            unit={k.unit} height={110} label={`${k.name}, ${t.total}`} />
               </div>
             );

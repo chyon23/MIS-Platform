@@ -87,13 +87,10 @@ export default function App() {
     const tabs = [["board", t.tabBoard, true], ["upload", t.tabUpload, canUpload], ["masters", t.tabMasters, canUpload],
                   ["dash", t.tabDash, true], ["kpi", t.tabKpi, true], ["ask", t.tabAsk, aiOn], ["reports", t.tabReports, canReports], ["recon", t.tabRecon, canReports],
                   ["setup", t.tabSetup, canUpload], ["audit", t.tabAudit, me.role === "admin"]] as const;
-    body = (
+    const shown = tabs.filter(([, , ok]) => ok);
+    const title = shown.find(([key]) => key === tab)?.[1] ?? t.tabBoard;
+    const page = (
       <>
-        <nav className="tabs" aria-label="sections">
-          {tabs.filter(([, , ok]) => ok).map(([key, label]) => (
-            <button key={key} className={tab === key ? "active" : ""} onClick={() => setTab(key)}>{label}</button>
-          ))}
-        </nav>
         {tab === "upload" && canUpload ? <Upload me={me} reportTypes={reportTypes} />
           : tab === "masters" && canUpload ? <Masters />
           : tab === "reports" && canReports ? <Reports me={me} reportTypes={reportTypes} />
@@ -105,6 +102,35 @@ export default function App() {
           : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} />
           : <StatusBoard me={me} reportTypes={reportTypes} />}
       </>
+    );
+    const roleName = t[`role_${me.role}` as keyof typeof t] as string;
+    return (
+      <LangContext.Provider value={t}>
+        <div className="shell">
+          <aside className="sidebar">
+            <span className="brand">{t.appName}</span>
+            <nav aria-label="sections">
+              {shown.map(([key, label]) => (
+                <button key={key} className={tab === key ? "active" : ""} aria-current={tab === key ? "page" : undefined}
+                        onClick={() => setTab(key)}>{label}</button>
+              ))}
+            </nav>
+            <div className="side-user">
+              <span className="avatar" aria-hidden="true">{me.email.slice(0, 2).toUpperCase()}</span>
+              <span className="who"><b>{me.email}</b><small>{roleName}</small></span>
+              <button className="secondary" onClick={() => setLang(lang === "bn" ? "en" : "bn")}>{t.language}</button>
+              <button className="secondary" onClick={signOut}>{t.signOut}</button>
+            </div>
+          </aside>
+          <main className="content">
+            <header className="page-head">
+              <h1>{title}</h1>
+              <small>{new Date().toLocaleDateString(lang === "bn" ? "bn-BD" : "en-GB", { day: "numeric", month: "long", year: "numeric" })}</small>
+            </header>
+            {page}
+          </main>
+        </div>
+      </LangContext.Provider>
     );
   }
 

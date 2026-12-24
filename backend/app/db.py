@@ -45,4 +45,5 @@ def tx(tenant_id=None, user_id=None):
                 cur.execute("SELECT set_config('app.user_id', %s, true)", (str(user_id or ""),))
             yield cur
     finally:
-        pool().putconn(conn)
+        # a connection broken by a database restart or network drop is discarded, not handed to the next request
+        pool().putconn(conn, close=bool(conn.closed))
