@@ -12,13 +12,13 @@ def names(now, li=None, ld=None):
 class Due(unittest.TestCase):
     def test_first_tick_after_start(self):
         now = dt.datetime(2026, 12, 10, 10, 0, tzinfo=BD)  # 10:00: backup (02:00) was missed, so it runs now
-        self.assertEqual(names(now), ["remind", "email_in", "auto_reports", "backup", "retention"])
+        self.assertEqual(names(now), ["remind", "email_in", "auto_reports", "summary", "backup", "retention"])
 
     def test_intervals_and_once_a_day(self):
         now = dt.datetime(2026, 12, 10, 21, 5, tzinfo=BD)
         li = {"remind": now - dt.timedelta(minutes=10), "email_in": now - dt.timedelta(minutes=5),
               "auto_reports": now - dt.timedelta(minutes=2)}  # ran 2 min ago: not due (every 5)
-        ld = {"backup": now.date(), "retention": now.date()}
+        ld = {"summary": now.date(), "backup": now.date(), "retention": now.date()}
         self.assertEqual(names(now, li, ld), ["email_in", "kpi_alerts"])
         ld["kpi_alerts"] = now.date()
         self.assertEqual(names(now, li, ld), ["email_in"])

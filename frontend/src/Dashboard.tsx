@@ -6,6 +6,10 @@ interface Trend {
   code: string; version: number; name: string; unit: string | null; agg: string;
   dates: string[]; total: (string | null)[]; branches: Record<string, (string | null)[]>;
 }
+interface RankRow {
+  code: string; name: string; rank: number; expected: number; on_time: number; late: number; missing: number;
+  rejected_files: number; on_time_pct: number | null;
+}
 interface Series { key: string; label: string; color: string; values: (number | null)[] }
 
 // Validated categorical order (dataviz reference palette, light): identity follows the branch, never its rank.
@@ -155,6 +159,39 @@ function Detail({ k }: { k: Trend }) {
   );
 }
 
+function Ranking({ days }: { days: number }) {
+  const t = useT();
+  const [rows, setRows] = useState<RankRow[] | null>(null);
+  useEffect(() => {
+    api<{ branches: RankRow[] }>(`/ranking?days=${days}`).then((r) => setRows(r.branches)).catch(() => setRows([]));
+  }, [days]);
+  if (!rows || rows.length === 0) return null;
+  return (
+    <section className="card">
+      <h2>{t.rankTitle} <small className="muted">· {t.lastDays.replace("{n}", String(days))}</small></h2>
+      <p className="muted">{t.rankHelp}</p>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr><th>#</th><th>{t.rankBranch}</th><th className="num">{t.rankOnTime}</th><th className="num">{t.rankLate}</th>
+              <th className="num">{t.rankMissing}</th><th className="num">{t.rankRejected}</th><th className="num">{t.rankExpected}</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.code}>
+                <td>{r.rank}</td><td>{r.name} <small className="muted">{r.code}</small></td>
+                <td className="num"><b>{r.on_time_pct === null ? "–" : `${r.on_time_pct}%`}</b></td>
+                <td className="num">{r.late}</td><td className="num">{r.missing}</td>
+                <td className="num">{r.rejected_files}</td><td className="num">{r.expected}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 export function Dashboard() {
   const t = useT();
   const [end, setEnd] = useState(today());
@@ -206,6 +243,7 @@ export function Dashboard() {
         </div>
       )}
       {selected && <Detail key={`${selected.code}-${end}-${days}`} k={selected} />}
+      <Ranking days={days} />
     </div>
   );
 }

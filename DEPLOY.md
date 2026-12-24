@@ -11,7 +11,7 @@ private cloud VM. Tested locally on 2026-12-22 with Docker Desktop.
 | `web` (Caddy) | serves the app, sends `/api` to the API, gets HTTPS certificates | **yes** (80/443) |
 | `api` | FastAPI, 2 workers, non-owner database role (row-level security always on) | no |
 | `migrate` | applies the schema and grants at every start, then exits | no |
-| `scheduler` | reminders, email-in, KPI alerts, audit anchors, nightly encrypted backup, monthly restore test | no |
+| `scheduler` | reminders, email-in, KPI alerts, morning summary, audit anchors, nightly encrypted backup, monthly restore test | no |
 | `pdf` | WeasyPrint, read-only, fetches nothing | no |
 | `db` | PostgreSQL 18 | no |
 

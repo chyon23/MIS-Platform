@@ -169,7 +169,7 @@ label.grow { flex: 1 1 420px; }
   border-radius: 6px; padding: 0.35rem 0.5rem; font-size: 0.8rem; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08); min-width: 140px; }
 .chart .tip i, .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 0.35rem 0 0.15rem; }
 .legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-bottom: 0.5rem; }
-td.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 ul.plain { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
 .card code { overflow-wrap: anywhere; }
 tr.clickable { cursor: pointer; }
@@ -198,3 +198,4 @@ h2.inline { display: inline; }
 summary { cursor: pointer; }
 details.model { border-top: 1px solid var(--line); padding: 0.6rem 0; }
 details.model ul.plain { margin: 0.5rem 0; }
+pre.preview { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; background: var(--line); padding: 0.75rem; border-radius: 6px; max-height: 24rem; overflow: auto; }

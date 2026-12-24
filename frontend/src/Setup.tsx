@@ -732,6 +732,34 @@ function FeedKeys() {
   );
 }
 
+function MorningSummary() {
+  const t = useT();
+  const [to, setTo] = useState("");
+  const [preview, setPreview] = useState("");
+  const load = useCallback(() => {
+    api<{ summary_to: string[] }>("/setup/summary").then((r) => setTo(r.summary_to.join(", ")));
+  }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+  const emails = to.split(/[,\s]+/).filter(Boolean);
+  return (
+    <section className="card">
+      <h2>{t.summaryTitle}</h2>
+      <p className="muted">{t.summaryHelp}</p>
+      <div className="row">
+        <label className="grow">{t.summaryTo}<input value={to} onChange={(e) => setTo(e.target.value)} placeholder="owner@company.com" /></label>
+        <button type="button" onClick={() => run("/setup/summary", "PUT", { summary_to: emails }, t.saved)}>{t.save}</button>
+        <button type="button" className="secondary" onClick={() =>
+          api<{ subject: string; body: string }>("/setup/summary/preview").then((r) => setPreview(`${r.subject}\n\n${r.body}`))}>
+          {t.summaryPreview}
+        </button>
+      </div>
+      {preview && <pre className="preview">{preview}</pre>}
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
 function Retention() {
   const t = useT();
   const [days, setDays] = useState(90);
@@ -798,6 +826,7 @@ export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChang
       {me.role === "admin" && <Users key={`u${typesVersion}`} me={me} />}
       {me.role === "admin" && <Connectors key={`c${typesVersion}`} onTypesChanged={typesChanged} />}
       {me.role === "admin" && <FeedKeys key={`f${typesVersion}`} />}
+      {me.role === "admin" && <MorningSummary />}
       {me.role === "admin" && <Retention />}
       {me.role === "admin" && <AiSettings />}
     </div>

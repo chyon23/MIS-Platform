@@ -45,6 +45,11 @@ def job_retention():
     return f"{sum(x['files_deleted'] for x in purge_files())} file(s) deleted"
 
 
+def job_summary():
+    from .ranking import morning_summaries
+    return f"{len(morning_summaries())} summary email(s)"
+
+
 def job_anchor():
     from .jobs import anchor
     return f"{len(anchor())} anchor(s)"
@@ -74,6 +79,7 @@ INTERVAL = [  # (name, every minutes, job)
 ]
 DAILY = [  # (name, time, job, only on day of month)
     ("kpi_alerts", _hhmm("KPI_ALERT_TIME", "21:00"), job_kpi, None),
+    ("summary", _hhmm("SUMMARY_TIME", "08:00"), job_summary, None),
     ("anchor", _hhmm("ANCHOR_TIME", "23:30"), job_anchor, None),
     ("backup", _hhmm("BACKUP_TIME", "02:00"), job_backup, None),
     ("retention", _hhmm("RETENTION_TIME", "03:00"), job_retention, None),

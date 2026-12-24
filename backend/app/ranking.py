@@ -1,0 +1,164 @@
+"""Branch discipline ranking and the owner's morning summary email.
+
+Ranking: for every branch and every expected report over a period, was the file on time, late, or missing,
+and how many files were sent back. A branch is counted from the day it was added (or from its first file,
+whichever is earlier), so a new branch is not marked missing for days before it existed.
+"""
+import datetime as dt
+
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from . import audit
+from .db import tx
+from .deps import EMAIL, User, require
+from .notify import send_email
+from .portal import STAFF, status_rows
+
+router = APIRouter()
+
+
+def branch_ranking(cur, start: dt.date, end: dt.date) -> list[dict]:
+    """Best first: highest on-time share, then fewest missing, then fewest rejected files.
+    Only days past their cut-off count."""
+    cur.execute("""
+        WITH sub AS (
+            SELECT branch_id, report_type_id, business_date, min(received_at) AS first_at,
+                   count(*) FILTER (WHERE processing = 'rejected') AS rejected
+              FROM submissions WHERE business_date BETWEEN %(s)s AND %(e)s
+             GROUP BY 1, 2, 3),
+        first_file AS (
+            SELECT branch_id, report_type_id, min(business_date) AS d FROM submissions GROUP BY 1, 2),
+        cells AS (
+            SELECT b.id, b.code, b.name, s.first_at, s.rejected,
+                   ((d.d + rt.cutoff) AT TIME ZONE rt.timezone) AS deadline
+              FROM branches b
+              JOIN report_types rt ON rt.expected_branches IS NULL OR b.id = ANY(rt.expected_branches)
+              LEFT JOIN first_file f ON f.branch_id = b.id AND f.report_type_id = rt.id
+              CROSS JOIN (SELECT g::date AS d FROM generate_series(%(s)s::date, %(e)s::date, interval '1 day') g) d
+              LEFT JOIN sub s ON s.branch_id = b.id AND s.report_type_id = rt.id AND s.business_date = d.d
+             WHERE now() > ((d.d + rt.cutoff) AT TIME ZONE rt.timezone)
+               -- least() skips NULL: with no file yet, count from the day the branch / report type was added
+               AND d.d >= least((b.created_at AT TIME ZONE rt.timezone)::date, f.d)
+               AND d.d >= least((rt.created_at AT TIME ZONE rt.timezone)::date, f.d))
+        SELECT code, name, count(*) AS expected,
+               count(*) FILTER (WHERE first_at <= deadline) AS on_time,
+               count(*) FILTER (WHERE first_at > deadline) AS late,
+               count(*) FILTER (WHERE first_at IS NULL) AS missing,
+               coalesce(sum(rejected), 0)::int AS rejected_files
+          FROM cells GROUP BY id, code, name""", {"s": start, "e": end})
+    rows = cur.fetchall()
+    for r in rows:
+        r["on_time_pct"] = round(100 * r["on_time"] / r["expected"], 1) if r["expected"] else None
+    rows.sort(key=lambda r: (-(r["on_time_pct"] or 0), r["missing"], r["rejected_files"], r["code"]))
+    for i, r in enumerate(rows, start=1):
+        r["rank"] = i
+    return rows
+
+
+def _today(cur) -> dt.date:
+    cur.execute("SELECT (now() AT TIME ZONE 'Asia/Dhaka')::date AS d")
+    return cur.fetchone()["d"]
+
+
+@router.get("/ranking")
+def ranking(days: int = Query(30, ge=7, le=365), user: User = Depends(require(*STAFF, "viewer"))):
+    with tx(user.tenant_id, user.id) as cur:
+        end = _today(cur)
+        start = end - dt.timedelta(days=days - 1)
+        return {"from": str(start), "to": str(end), "branches": branch_ranking(cur, start, end)}
+
+
+# ---------- morning summary ----------
+
+def summary_text(cur, day: dt.date) -> tuple[str, str]:
+    """(subject, body) for one company and one business day. English first, Bangla below, like the other emails.
+    No company name: the app role cannot read tenant names (by design)."""
+    lines_en, lines_bn = [], []
+    cur.execute("SELECT code, name FROM report_types ORDER BY code")
+    for rt in cur.fetchall():
+        board = status_rows(cur, rt["code"], day)
+        if not board.get("expected"):
+            continue
+        missing = [b["branch_name"] for b in board["branches"] if b["status"] in ("missing", "rejected", "pending")]
+        late = sum(b["status"] == "late" for b in board["branches"])
+        lines_en.append(f"- {rt['name']}: {board['received']}/{board['expected']} received"
+                        + (f", {late} late" if late else "") + (f"; not in: {', '.join(missing)}" if missing else ""))
+        lines_bn.append(f"- {rt['name']}: {board['expected']}টির মধ্যে {board['received']}টি এসেছে"
+                        + (f", {late}টি দেরিতে" if late else "") + (f"; আসেনি: {', '.join(missing)}" if missing else ""))
+    cur.execute("""SELECT k.name, a.branch_code, a.value FROM kpi_alerts a JOIN kpis k ON k.id = a.kpi_id
+                    WHERE a.business_date = %s ORDER BY k.name, a.branch_code""", (day,))
+    alerts = cur.fetchall()
+    alert_en = [f"- {a['name']} ({a['branch_code']}): {float(a['value']):,.2f}" for a in alerts[:15]]
+    if len(alerts) > 15:
+        alert_en.append(f"- ... and {len(alerts) - 15} more in the KPI tab")
+    worst = [r for r in branch_ranking(cur, day - dt.timedelta(days=29), day) if r["expected"]][-3:]
+    worst_en = [f"- {r['name']}: {r['on_time_pct']}% on time, {r['missing']} missing, {r['rejected_files']} sent back"
+                for r in reversed(worst)]
+    subject = f"MIS summary for {day} / {day} তারিখের সারাংশ"
+    body = "\n".join([
+        f"MIS summary for {day}", "",
+        "Files", *(lines_en or ["- no reports expected"]), "",
+        f"KPI alerts ({len(alerts)})", *(alert_en or ["- none"]), "",
+        "Least punctual branches, last 30 days", *(worst_en or ["- not enough data yet"]), "",
+        "Figures are only from accepted files. Details are in the portal.", "",
+        "---", f"{day} তারিখের MIS সারাংশ", "",
+        "ফাইল", *(lines_bn or ["- কোনো রিপোর্ট প্রত্যাশিত ছিল না"]), "",
+        f"KPI সতর্কতা: {len(alerts)}টি (বিস্তারিত উপরে ও KPI ট্যাবে)", "",
+        "শুধু গৃহীত ফাইলের সংখ্যা ধরা হয়েছে। বিস্তারিত পোর্টালে।"])
+    return subject, body
+
+
+def morning_summaries(day: dt.date | None = None) -> list[dict]:
+    """Email yesterday's summary to each company's chosen recipients, once per day."""
+    from .jobs import _tenant_ids
+    out = []
+    for tenant_id in _tenant_ids():
+        with tx(tenant_id) as cur:
+            cur.execute("SELECT summary_to FROM tenant_settings")
+            row = cur.fetchone()
+            to = row["summary_to"] if row else []
+            if not to:
+                continue
+            d = day or _today(cur) - dt.timedelta(days=1)
+            target = f"summary:{d}"
+            cur.execute("SELECT 1 FROM audit_log WHERE action = 'summary.sent' AND target = %s", (target,))
+            if cur.fetchone():
+                continue
+            subject, body = summary_text(cur, d)
+            delivered = send_email(to, subject, body)
+            audit.record(cur, tenant_id, None, "summary.sent", target, {"to": to, "delivered": delivered})
+            out.append({"tenant_id": str(tenant_id), "date": str(d), "to": to, "delivered": delivered})
+    return out
+
+
+class SummaryIn(BaseModel):
+    summary_to: list[str] = Field(max_length=20)
+
+
+@router.get("/setup/summary")
+def get_summary(user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT coalesce((SELECT summary_to FROM tenant_settings), '{}') AS summary_to")
+        return cur.fetchone()
+
+
+@router.get("/setup/summary/preview")
+def preview_summary(user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        subject, body = summary_text(cur, _today(cur) - dt.timedelta(days=1))
+    return {"subject": subject, "body": body}
+
+
+@router.put("/setup/summary")
+def set_summary(body: SummaryIn, user: User = Depends(require("admin"))):
+    emails = sorted({e.strip().lower() for e in body.summary_to if e.strip()})
+    if any(not EMAIL.match(e) or re.search(r"[\r\n,;]", e) for e in emails):
+        raise HTTPException(422, "Invalid email address")
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("INSERT INTO tenant_settings (tenant_id, summary_to) VALUES (%s, %s) ON CONFLICT (tenant_id)"
+                    " DO UPDATE SET summary_to = EXCLUDED.summary_to, updated_at = now()", (user.tenant_id, emails))
+        audit.record(cur, user.tenant_id, user.id, "summary.recipients_set", None, {"summary_to": emails})
+    return {"summary_to": emails}

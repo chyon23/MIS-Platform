@@ -1,5 +1,6 @@
 """Database access. Every tenant query runs inside tenant_tx(), which sets app.tenant_id for RLS."""
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,12 +22,15 @@ def _load_env() -> None:
 _load_env()
 psycopg2.extras.register_uuid()
 _pool: ThreadedConnectionPool | None = None
+_pool_lock = threading.Lock()
 
 
 def pool() -> ThreadedConnectionPool:
     global _pool
     if _pool is None:
-        _pool = ThreadedConnectionPool(1, 10, os.environ["DATABASE_URL"])
+        with _pool_lock:  # first requests after start arrive together; two pools would mix up connections
+            if _pool is None:
+                _pool = ThreadedConnectionPool(1, 10, os.environ["DATABASE_URL"])
     return _pool
 
 

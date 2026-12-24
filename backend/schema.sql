@@ -552,3 +552,6 @@ REVOKE ALL ON FUNCTION intake_lookup(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION intake_lookup(text, text) TO mis_app;
 REVOKE ALL ON FUNCTION api_key_lookup(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION api_key_lookup(uuid) TO mis_app;
+
+-- Owner's morning summary: who gets it (empty = not sent)
+ALTER TABLE tenant_settings ADD COLUMN IF NOT EXISTS summary_to text[] NOT NULL DEFAULT '{}';
