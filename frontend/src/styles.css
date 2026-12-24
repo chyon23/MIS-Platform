@@ -294,3 +294,16 @@ tr.missing td, tr.rejected td { background: #fcf1ea; }
 .sidebar { scrollbar-width: none; }
 .side-user .avatar { width: 44px; height: 44px; }
 .side-user button { min-height: 34px; padding: 0.25rem 0.75rem; }
+/* compact user card at the bottom of the sidebar */
+.side-user { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0.35rem 0.6rem;
+  justify-items: stretch; text-align: left; background: var(--bg); border-radius: 14px; padding: 0.7rem; }
+.side-user .avatar { width: 36px; height: 36px; font-size: 0.8rem; }
+.side-user .who { display: grid; min-width: 0; font-size: 0.82rem; line-height: 1.3; }
+.side-user .who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-actions { grid-column: 1 / -1; display: flex; gap: 0.35rem; margin-top: 0.25rem; }
+.side-actions button { flex: 1; width: auto; min-height: 32px; padding: 0.15rem 0.5rem; font-size: 0.82rem; font-weight: 600; border-radius: 9px; }
+@media (max-width: 860px) {
+  .side-user { background: none; padding: 0; display: flex; }
+  .side-actions { margin: 0; }
+}
+.side-actions button { white-space: nowrap; padding: 0.15rem 0.35rem; font-size: 0.8rem; }

@@ -122,9 +122,11 @@ export default function App() {
             </nav>
             <div className="side-user">
               <span className="avatar" aria-hidden="true">{me.email.slice(0, 2).toUpperCase()}</span>
-              <span className="who"><b>{me.email}</b><small>{roleName}</small></span>
-              <button className="secondary" onClick={() => setLang(lang === "bn" ? "en" : "bn")}>{t.language}</button>
-              <button className="secondary" onClick={signOut}>{t.signOut}</button>
+              <span className="who"><b title={me.email}>{me.email}</b><small>{roleName}</small></span>
+              <div className="side-actions">
+                <button className="secondary" lang={lang === "bn" ? "en" : "bn"} onClick={() => setLang(lang === "bn" ? "en" : "bn")}>{t.language}</button>
+                <button className="secondary" onClick={signOut}>{t.signOut}</button>
+              </div>
             </div>
           </aside>
           <main className="content">
