@@ -107,4 +107,4 @@ backups and backup key. Nothing is shared with other customers.
 - Requirements: 2 CPU, 4 GB RAM, 20 GB disk is enough for a pilot (Estimate). Add about 2 GB RAM for ClamAV.
 - The API never gets the database owner password; only `db`, `migrate` and `scheduler` read `.env.owner`.
 - Demo data (for a trial install only, never with real customers):
-  `docker compose -f docker-compose.prod.yml run --rm migrate python -m app.seed_demo`
+  `docker compose -f docker-compose.prod.yml run --rm migrate python -m app.seed_companies`

@@ -18,7 +18,7 @@ python -m venv .venv; .venv\Scripts\python -m pip install -r backend\requirement
 cd backend
 ..\.venv\Scripts\python -m app.bootstrap init
 ..\.venv\Scripts\python -m app.bootstrap create-tenant "Company Name" admin@example.com
-..\.venv\Scripts\python -m app.seed_demo   # optional demo data (see file for logins)
+..\.venv\Scripts\python -m app.seed_companies   # optional demo companies (logins printed at the end)
 ..\.venv\Scripts\python -m uvicorn app.main:app --reload   # API docs: http://127.0.0.1:8000/docs
 ..\.venv\Scripts\python -m unittest -v                     # tests use a throwaway database, mis_test
 ..\.venv\Scripts\python -m app.jobs remind                  # schedule every 15 min (Task Scheduler / cron)
@@ -85,15 +85,16 @@ An admin can limit a viewer to some branches (Setup > Users). That person then s
 
 ## Demo companies
 
-`python -m app.seed_companies` (from backend/) builds three **fictional** companies with about two months of history, through the real pipeline (every file is stored, mapped, validated and audited; some are late, rejected and re-sent, or missing):
+`python -m app.seed_companies` (from backend/) builds one **fictional** company per business MIS model, with about two months of history, by applying the model and sending every file through the real pipeline (stored, mapped, validated, audited; some late, rejected and re-sent, or missing):
 
-| Company | Domain | What it shows |
-|---|---|---|
-| Shapla Supershop Ltd (Demo) | `shapla-demo.local` | 8 stores in 4 different file layouts (Excel with title rows, Bangla CSV with Bangla digits, POS export), daily sales, stock, head-office bank deposits and reconciliation, targets, KPIs and alerts, approved and sent reports, an area manager limited to the Dhaka stores |
-| Nodi Apparels Ltd (Demo) | `nodi-demo.local` | 3 factory units: line-wise production and department headcount (totals only), Friday off, a bad quality week at one unit |
-| Sobuj Distribution Ltd (Demo) | `sobuj-demo.local` | 4 depots sending Tally sales vouchers, duplicate vouchers refused, depot targets |
+| Company | Model | Domain | What it shows |
+|---|---|---|---|
+| Shapla Supershop Ltd (Demo) | retail | `shapla-demo.local` | 8 stores sending the daily store closing in 3 layouts (Excel with a title row, Bangla CSV with Bangla digits, POS export), closing stock, head-office bank deposits and the cash-vs-bank reconciliation, an area manager limited to the Dhaka stores |
+| Sobuj Distribution Ltd (Demo) | distributor | `sobuj-demo.local` | 4 depots: DSR sales (one depot's strike rate drops for a week), collections, depot stock |
+| Nodi Apparels Ltd (Demo) | garments | `nodi-demo.local` | 3 units: line production with QC (a bad quality week at one unit), department headcount |
+| Annapurna Dine Ltd (Demo) | restaurant | `annapurna-demo.local` | 5 outlets: daily closing, food cost and wastage (a wastage spike at one outlet) |
 
-Logins: `admin@`, `mis@`, `approver@` and the branch users of each domain, password `demo-pass-123` (or `DEMO_PASSWORD`). Admins and approvers set up two-step sign-in on first login. Never run it against a real customer database.
+Logins: `admin@`, `mis@`, `approver@`, `md@` and the branch users of each domain, password `demo-pass-123` (or `DEMO_PASSWORD`). Admins and approvers set up two-step sign-in on first login. Never run it against a real customer database.
 
 ## Business MIS models
 

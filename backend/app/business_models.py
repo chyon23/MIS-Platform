@@ -28,8 +28,10 @@ def _lte(small, big, severity="warn"):
     return {"type": "lte", "fields": [small], "equals": big, "severity": severity}
 
 
+# Negative stock is not refused: the stock report lists it as a data problem for the branch to check.
 STOCK = _rt("stock", "Closing stock", "23:00",
-            [_f("sku", "SKU", "text", True, lookup="sku"), _f("qty", "Closing qty", required=True)], ["sku"])
+            [_f("sku", "SKU", "text", True, lookup="sku"),
+             {"name": "qty", "label": "Closing qty", "type": "number", "required": True}], ["sku"])
 
 # KPI: (code, name, report type, field, calculation, denominator, unit)
 MODELS = {
