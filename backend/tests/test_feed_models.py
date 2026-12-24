@@ -1,4 +1,4 @@
-"""Templates (production, headcount), ratio KPIs, new cross-checks, KPI trend and the read-only data feed."""
+"""Garments model (production, headcount), ratio KPIs, cross-checks, KPI trend and the read-only data feed."""
 import csv
 import datetime as dt
 import io
@@ -46,10 +46,9 @@ class FeedAndTemplates(unittest.TestCase):
         c = cls.c = TestClient(app)
         cls.h = login(c, "admin@fd.test", "password-fd-123")
         cls.b = {k: c.post("/branches", headers=cls.h, json={"code": k, "name": k}).json()["id"] for k in ("F1", "F2", "F3")}
-        for key in ("production", "headcount"):
-            r = c.post(f"/templates/{key}", headers=cls.h)
-            assert r.status_code == 200, r.text
-        cls.again = c.post("/templates/headcount", headers=cls.h).json()
+        r = c.post("/models/garments", headers=cls.h)
+        assert r.status_code == 200, r.text
+        cls.again = c.post("/models/garments", headers=cls.h).json()
         cols = {"production": ["line", "style", "target_qty", "produced_qty", "rejected_qty", "operators"],
                 "headcount": ["department", "on_roll", "present", "absent", "leave", "late"]}
         for k in cls.b:
@@ -74,7 +73,7 @@ class FeedAndTemplates(unittest.TestCase):
     def submission(self, rt, branch, day=DAY):
         return self.subs[(rt, branch, str(day))]
 
-    def test_template_created_once(self):
+    def test_model_applied_once(self):
         self.assertEqual(self.again["created"], [])
         kpis = {k["code"]: k for k in self.c.get("/kpis", headers=self.h).json()}
         self.assertEqual(kpis["attendance_rate"]["agg"], "ratio")
@@ -115,7 +114,7 @@ class FeedAndTemplates(unittest.TestCase):
                           (str(DAY), "F1", "800"), (str(DAY), "F2", "500")])  # F3 was rejected: not in the feed
         self.assertEqual(data[1]["style"], "'=HYPERLINK(1)")  # never a live formula in Excel
         kp = rows(c.get("/feed/kpis.csv", headers=fh, params={"date_from": str(DAY), "date_to": str(DAY)}))
-        self.assertEqual({r["kpi_code"] for r in kp}, {"prod_achievement", "prod_rejection", "prod_output"})  # no headcount
+        self.assertEqual({r["kpi_code"] for r in kp}, {"prod_achievement", "prod_dhu", "prod_rejection", "prod_output"})  # no headcount
         f3 = next(r for r in kp if r["kpi_code"] == "prod_output" and r["branch_code"] == "F3")
         self.assertEqual((f3["value"], f3["status"]), ("", "not_accepted"))
         # the key cannot read other report types, upload, or act as a user; a revoked key stops working
@@ -130,7 +129,7 @@ class FeedAndTemplates(unittest.TestCase):
 
     def test_feed_is_per_company(self):
         other = login(self.c, "admin@ot.test", "password-ot-123")
-        self.c.post("/templates/production", headers=other)
+        self.c.post("/models/garments", headers=other)
         key = self.c.post("/feed/keys", headers=other, json={"name": "BI", "report_types": ["production"]}).json()["key"]
         data = rows(self.c.get("/feed/rows.csv", headers={"X-Api-Key": key},
                                params={"report_type": "production", "date_from": str(DAY), "date_to": str(DAY)}))

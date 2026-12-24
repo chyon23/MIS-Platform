@@ -95,6 +95,10 @@ An admin can limit a viewer to some branches (Setup > Users). That person then s
 
 Logins: `admin@`, `mis@`, `approver@` and the branch users of each domain, password `demo-pass-123` (or `DEMO_PASSWORD`). Admins and approvers set up two-step sign-in on first login. Never run it against a real customer database.
 
+## Business MIS models
+
+One platform for many kinds of business: in Setup a company picks its **MIS model** (more than one for a group), and the report types its branches send, their checks, KPIs, daily reports and reconciliations are added. Four models so far: retail chain / supershop, FMCG distributor, garments factory, restaurant chain. Design, fields and sources: `docs/MIS_MODELS.md`. Every model gets the **daily summary** report (all its KPIs per branch, Excel and PDF, missing never 0); KPIs can also be **per** (e.g. average bill = net sales ÷ bills). Reports are submitted by platform upload or email; WhatsApp intake follows once a Meta Business account exists.
+
 ### Phase status
 
 | Phase | Code | Still needs |

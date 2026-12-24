@@ -59,7 +59,8 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
         field = field or kpi["field"]
         return [Decimal(str(d[field])) for d in data_rows if d.get(field) is not None]
 
-    if kpi["agg"] == "ratio":  # sum(field) / sum(denominator) x 100, weighted the same way for branches and total
+    if kpi["agg"] in ("ratio", "per"):  # sum(field) / sum(denominator) (x 100 for ratio), weighted the same for the total
+        scale = 100 if kpi["agg"] == "ratio" else 1
         branches, num_all, den_all = {}, Decimal(0), Decimal(0)
         for code, st in status.items():
             if st != "accepted":
@@ -67,10 +68,10 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
                 continue
             num = sum(numbers(rows[code]), Decimal(0))
             den = sum(numbers(rows[code], kpi["denominator"]), Decimal(0))
-            branches[code] = (num * 100 / den).quantize(Q) if den else None
+            branches[code] = (num * scale / den).quantize(Q) if den else None
             num_all += num
             den_all += den
-        total = (num_all * 100 / den_all).quantize(Q) if den_all else None
+        total = (num_all * scale / den_all).quantize(Q) if den_all else None
         return {"branches": branches, "total": total, "status": status}
 
     branches, all_sum, all_count = {}, Decimal(0), 0

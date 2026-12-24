@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, Me, ReportType } from "./api";
 import { serverText, today, useT } from "./i18n";
 
-type Agg = "sum" | "count" | "avg" | "achievement" | "ratio";
+type Agg = "sum" | "count" | "avg" | "achievement" | "ratio" | "per";
 interface KpiValue {
   code: string; version: number; name: string; unit: string | null; agg: Agg; total: string | null;
   total_alert: "warn" | "critical" | null;
@@ -34,7 +34,7 @@ function KpiForm({ reportTypes, onSaved }: { reportTypes: ReportType[]; onSaved:
     try {
       const r = await api<{ version: number }>("/kpis", { method: "POST", body: JSON.stringify({
         ...f, field: f.agg === "count" ? null : f.field || numeric[0]?.name, unit: f.unit || null,
-        denominator: f.agg === "ratio" ? f.denominator || numeric[1]?.name || numeric[0]?.name : null }) });
+        denominator: f.agg === "ratio" || f.agg === "per" ? f.denominator || numeric[1]?.name || numeric[0]?.name : null }) });
       setMsg({ kind: "ok", text: `${t.saved} (${t.version} ${r.version})` });
       onSaved();
     } catch (err) {
@@ -55,7 +55,7 @@ function KpiForm({ reportTypes, onSaved }: { reportTypes: ReportType[]; onSaved:
         </label>
         <label>{t.calculation}
           <select value={f.agg} onChange={(e) => setF({ ...f, agg: e.target.value as Agg })}>
-            {(["sum", "count", "avg", "achievement", "ratio"] as Agg[]).map((a) => <option key={a} value={a}>{t[`agg_${a}`]}</option>)}
+            {(["sum", "count", "avg", "achievement", "ratio", "per"] as Agg[]).map((a) => <option key={a} value={a}>{t[`agg_${a}`]}</option>)}
           </select>
         </label>
         {f.agg !== "count" && (
@@ -65,7 +65,7 @@ function KpiForm({ reportTypes, onSaved }: { reportTypes: ReportType[]; onSaved:
             </select>
           </label>
         )}
-        {f.agg === "ratio" && (
+        {(f.agg === "ratio" || f.agg === "per") && (
           <label>{t.denominator}
             <select value={f.denominator || numeric[1]?.name || numeric[0]?.name || ""} onChange={(e) => setF({ ...f, denominator: e.target.value })}>
               {numeric.map((x) => <option key={x.name}>{x.name}</option>)}

@@ -374,7 +374,7 @@ def garments() -> Company | None:
     if exists(domain):
         print(f"{domain}: already there, skipped")
         return None
-    from .templates import apply_template
+    from .business_models import apply_model
     rnd = random.Random(202)
     co = Company("Nodi Apparels Ltd (Demo)", domain, "admin")
     co.add_branches([(c, n) for c, n, _ in UNITS])
@@ -383,17 +383,17 @@ def garments() -> Company | None:
     co.user("gm", "viewer")
     for code, _, _ in UNITS:
         co.user(code.lower(), "submitter", branch=code)
-    for key in ("production", "headcount"):
-        apply_template(key, co.as_user("mis", "mis_officer"))
+    apply_model("garments", co.as_user("mis", "mis_officer"))
     with tx(co.tenant_id) as cur:
         cur.execute("SELECT id, code FROM report_types")
         co.rt = {r["code"]: str(r["id"]) for r in cur.fetchall()}
     prod_layouts = {
-        "G1": ("xlsx", ["Line", "Style", "Target", "Output", "Reject", "Operator"], 3, "Data"),
-        "G2": ("csv", ["লাইন", "স্টাইল", "টার্গেট", "উৎপাদন", "বাতিল", "অপারেটর"], 1, None),
-        "N1": ("csv", ["line", "style", "target_qty", "produced_qty", "rejected_qty", "operators"], 1, None),
+        "G1": ("xlsx", ["Line", "Style", "Target", "Output", "QC Checked", "Defects", "Reject", "Operator"], 3, "Data"),
+        "G2": ("csv", ["লাইন", "স্টাইল", "টার্গেট", "উৎপাদন", "চেক", "ত্রুটি", "বাতিল", "অপারেটর"], 1, None),
+        "N1": ("csv", ["line", "style", "target_qty", "produced_qty", "checked_qty", "defects", "rejected_qty", "operators"],
+               1, None),
     }
-    fields = ["line", "style", "target_qty", "produced_qty", "rejected_qty", "operators"]
+    fields = ["line", "style", "target_qty", "produced_qty", "checked_qty", "defects", "rejected_qty", "operators"]
     for code, (kind, header, row, sheet) in prod_layouts.items():
         co.mapping(code, "production", dict(zip(fields, header)), row, sheet)
         co.mapping(code, "headcount", {f: f for f in ("department", "on_roll", "present", "absent", "leave", "late")})
@@ -413,9 +413,12 @@ def garments() -> Company | None:
             for i in range(1, lines + 1):
                 target = rnd.choice((900, 1000, 1100, 1200))
                 made = int(target * rnd.uniform(0.82, 1.04))
-                rejected = int(made * (rnd.uniform(0.06, 0.09) if quality_issue and i <= 3 else rnd.uniform(0.008, 0.035)))
-                rows.append([f"L{i:02d}", styles[(i + n // 7) % len(styles)], target, made, rejected, rnd.randint(28, 36)])
-            data = (xlsx(f"{code} production {day}", header, rows, [2, 3, 4]) if kind == "xlsx"
+                bad = quality_issue and i <= 3
+                rejected = int(made * (rnd.uniform(0.06, 0.09) if bad else rnd.uniform(0.008, 0.035)))
+                defects = int(made * (rnd.uniform(0.09, 0.14) if bad else rnd.uniform(0.02, 0.06)))  # end-line QC checks all
+                rows.append([f"L{i:02d}", styles[(i + n // 7) % len(styles)], target, made, made, defects, rejected,
+                             rnd.randint(28, 36)])
+            data = (xlsx(f"{code} production {day}", header, rows, [2, 3, 4, 5, 6]) if kind == "xlsx"
                     else csv_text(header, rows, bangla_digits=code == "G2"))
             co.submit(code, "production", day, dt.time(9, rnd.randint(0, 59)), f"{code}_production_{day}.{kind}", kind, data)
             hc = []
@@ -429,7 +432,8 @@ def garments() -> Company | None:
                 hc.append([dept, roll, present, absent, leave, int(present * rnd.uniform(0.01, 0.05))])
             co.submit(code, "headcount", day, dt.time(10, rnd.randint(0, 40)), f"{code}_headcount_{day}.csv", "csv",
                       csv_text(["department", "on_roll", "present", "absent", "leave", "late"], hc))
-    co.kpis([], [("prod_rejection", ">", 5, "branch", "warn"), ("attendance_rate", "<", 88, "branch", "critical"),
+    co.kpis([], [("prod_rejection", ">", 5, "branch", "warn"), ("prod_dhu", ">", 8, "branch", "warn"),
+                 ("attendance_rate", "<", 88, "branch", "critical"),
                  ("prod_achievement", "<", 90, "total", "warn")])
     co.check_kpis()
     return co

@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS report_runs (
 
 ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS pdf_sha256 text;
 ALTER TABLE report_runs DROP CONSTRAINT IF EXISTS report_runs_template_check;
-ALTER TABLE report_runs ADD CONSTRAINT report_runs_template_check CHECK (template IN ('sales_flash','stock_position'));  -- NULL when no PDF renderer is configured
+ALTER TABLE report_runs ADD CONSTRAINT report_runs_template_check CHECK (template IN ('sales_flash','stock_position','daily_summary'));  -- NULL when no PDF renderer is configured
 
 -- Who receives a report type's approved reports.
 CREATE TABLE IF NOT EXISTS report_recipients (
@@ -428,7 +428,7 @@ $$;
 -- Ratio KPIs (e.g. present / on roll): sum(field) / sum(denominator) x 100
 ALTER TABLE kpis ADD COLUMN IF NOT EXISTS denominator text;
 ALTER TABLE kpis DROP CONSTRAINT IF EXISTS kpis_agg_check;
-ALTER TABLE kpis ADD CONSTRAINT kpis_agg_check CHECK (agg IN ('sum','count','avg','achievement','ratio'));
+ALTER TABLE kpis ADD CONSTRAINT kpis_agg_check CHECK (agg IN ('sum','count','avg','achievement','ratio','per'));
 
 -- Automatic report runs: the scheduler builds the report at run_at (Bangladesh time) for today - day_offset,
 -- then it waits for approval like any other run. generated_by is NULL for those (the scheduler is the maker).

@@ -604,18 +604,23 @@ function BulkImport({ me, onDone }: { me: Me; onDone: () => void }) {
   );
 }
 
-interface Template { key: "production" | "headcount"; name: string; report_type: string; kpis: string[] }
+interface Model {
+  key: "retail" | "distributor" | "garments" | "restaurant"; name: string; applied: boolean;
+  report_types: { code: string; name: string; cutoff: string; fields: string[]; head_office: boolean }[];
+  kpis: { code: string; name: string; unit: string | null }[]; masters: string[]; reports: string[]; recons: string[];
+}
 
-function Templates({ onTypesChanged }: { onTypesChanged: () => void }) {
+function BusinessModels({ onTypesChanged }: { onTypesChanged: () => void }) {
   const t = useT();
-  const [list, setList] = useState<Template[]>([]);
+  const [list, setList] = useState<Model[]>([]);
   const [msg, setMsg] = useState<Msg>(null);
-  useEffect(() => { api<Template[]>("/templates").then(setList); }, []);
+  const load = useCallback(() => { api<Model[]>("/models").then(setList); }, []);
+  useEffect(load, [load]);
   async function add(key: string) {
     try {
-      const r = await api<{ created: string[] }>(`/templates/${key}`, { method: "POST", body: "{}" });
-      setMsg({ kind: "ok", text: r.created.length ? t.templateDone.replace("{list}", r.created.map((c) => c.split(":")[1]).join(", "))
-                                                  : t.templateNothing });
+      const r = await api<{ created: string[] }>(`/models/${key}`, { method: "POST", body: "{}" });
+      setMsg({ kind: "ok", text: r.created.length ? t.modelDone.replace("{n}", String(r.created.length)) : t.modelNothing });
+      load();
       onTypesChanged();
     } catch (err) {
       setMsg({ kind: "error", text: serverText(t, err instanceof Error ? err.message : String(err)) });
@@ -623,16 +628,29 @@ function Templates({ onTypesChanged }: { onTypesChanged: () => void }) {
   }
   return (
     <section className="card">
-      <h2>{t.templates}</h2>
-      <p className="muted">{t.templatesHelp}</p>
-      <ul className="plain">
-        {list.map((x) => (
-          <li key={x.key}>
-            <button type="button" className="secondary" onClick={() => add(x.key)}>{t.useTemplate}</button>{" "}
-            {t[`tpl_${x.key}`]} <small className="muted">({x.report_type}; KPI: {x.kpis.join(", ")})</small>
-          </li>
-        ))}
-      </ul>
+      <h2>{t.models}</h2>
+      <p className="muted">{t.modelsHelp}</p>
+      {list.map((m) => (
+        <details key={m.key} className="model">
+          <summary>
+            <b>{t[`model_${m.key}`]}</b>{" "}
+            {m.applied ? <span className="badge on_time">{t.modelApplied}</span> : <small className="muted">{t[`modelDesc_${m.key}`]}</small>}
+          </summary>
+          <ul className="plain">
+            {m.report_types.map((rt) => (
+              <li key={rt.code}>
+                <b>{rt.name}</b> <small className="muted">({rt.head_office ? t.modelHeadOffice : t.modelEachBranch}, {t.cutoff} {rt.cutoff})</small>
+                <br /><small>{rt.fields.join(" · ")}</small>
+              </li>
+            ))}
+          </ul>
+          <p><small><b>KPI:</b> {m.kpis.map((k) => `${k.name}${k.unit ? ` (${k.unit})` : ""}`).join(" · ")}</small></p>
+          <p><small><b>{t.modelReports}:</b> {m.reports.map((r) => t[`tpl_${r}` as keyof typeof t] as string).join(" · ")}
+            {m.masters.length > 0 && <> · <b>{t.modelMasters}:</b> {m.masters.map((x) => (x === "skus" ? t.modelSkus : t.modelTargets)).join(", ")}</>}
+            {m.recons.length > 0 && <> · <b>{t.tabRecon}:</b> {m.recons.join(", ")}</>}</small></p>
+          {!m.applied && <button type="button" onClick={() => add(m.key)}>{t.modelAdd}</button>}
+        </details>
+      ))}
       {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
     </section>
   );
@@ -774,7 +792,7 @@ export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChang
     <div className="stack">
       <GettingStarted version={typesVersion} />
       <BulkImport me={me} onDone={() => setTypesVersion((v) => v + 1)} />
-      <Templates onTypesChanged={typesChanged} />
+      <BusinessModels onTypesChanged={typesChanged} />
       <ReportTypes key={`rt${typesVersion}`} onChanged={onReportTypesChanged} />
       <Branches key={`b${typesVersion}`} />
       {me.role === "admin" && <Users key={`u${typesVersion}`} me={me} />}

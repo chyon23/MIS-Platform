@@ -25,6 +25,7 @@ from .whatsapp import PHONE, WhatsAppError, send_document
 from .portal import STAFF, as_uuid
 from .reports import RendererUnavailable, flash_html, flash_xlsx, render_pdf, sales_flash
 from .stock_report import stock_html, stock_position, stock_xlsx
+from .summary_report import daily_summary, summary_html, summary_xlsx
 
 router = APIRouter(prefix="/reports")
 REVIEWERS = ("admin", "mis_officer", "approver")
@@ -54,7 +55,7 @@ DIFF_FIELDS = {"sales_flash": ("day_status", "today", "mtd", "achievement_pct"),
 
 def diff_summary(template: str, old: dict, new: dict) -> list[dict]:
     """What changed between two versions of a report: per branch and in total, for the figures that matter."""
-    fields = DIFF_FIELDS[template]
+    fields = DIFF_FIELDS.get(template) or ("day_status", *new.get("kpi_codes", []))
     out = []
     olds = {r["branch_code"]: r for r in old.get("rows", [])} | {"TOTAL": old.get("total", {})}
     news = {r["branch_code"]: r for r in new.get("rows", [])} | {"TOTAL": new.get("total", {})}
@@ -71,13 +72,14 @@ TEMPLATES = {  # template -> (calculate, excel, html)
     "sales_flash": (lambda cur, b: sales_flash(cur, b.report_type, b.business_date, b.amount_field), flash_xlsx, flash_html),
     "stock_position": (lambda cur, b: stock_position(cur, b.report_type, b.business_date, b.sku_field, b.qty_field),
                        stock_xlsx, stock_html),
+    "daily_summary": (lambda cur, b: daily_summary(cur, b.report_type, b.business_date), summary_xlsx, summary_html),
 }
 
 
 class GenerateIn(BaseModel):
     report_type: str
     business_date: dt.date
-    template: Literal["sales_flash", "stock_position"] = "sales_flash"
+    template: Literal["sales_flash", "stock_position", "daily_summary"] = "sales_flash"
     amount_field: str = "amount"
     sku_field: str = "sku"
     qty_field: str = "qty"
@@ -286,7 +288,7 @@ def set_recipients(report_type: str, body: RecipientsIn, user: User = Depends(re
 
 class ScheduleIn(BaseModel):
     report_type: str
-    template: Literal["sales_flash", "stock_position"] = "sales_flash"
+    template: Literal["sales_flash", "stock_position", "daily_summary"] = "sales_flash"
     run_at: dt.time
     day_offset: Literal[0, 1] = 0  # 0: today's report, 1: yesterday's (for early-morning runs)
     amount_field: str = "amount"

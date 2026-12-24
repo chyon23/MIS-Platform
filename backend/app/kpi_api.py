@@ -27,8 +27,8 @@ class KpiIn(BaseModel):
     description: str | None = Field(None, max_length=1000)
     report_type: str
     field: str | None = None
-    agg: Literal["sum", "count", "avg", "achievement", "ratio"]
-    denominator: str | None = None  # ratio only: sum(field) / sum(denominator) x 100
+    agg: Literal["sum", "count", "avg", "achievement", "ratio", "per"]
+    denominator: str | None = None  # ratio: sum(field) / sum(denominator) x 100; per: without x 100
     unit: str | None = Field(None, max_length=20)
 
 
@@ -49,7 +49,7 @@ def save_kpi(body: KpiIn, user: User = Depends(require(*STAFF))):
         numeric = {f["name"] for f in rt["fields"] if f.get("type") in ("number", "integer")}
         if body.agg != "count" and body.field not in numeric:
             raise HTTPException(422, f"'{body.field}' is not a number field of '{body.report_type}'")
-        if body.agg == "ratio" and body.denominator not in numeric:
+        if body.agg in ("ratio", "per") and body.denominator not in numeric:
             raise HTTPException(422, f"'{body.denominator}' is not a number field of '{body.report_type}'")
         cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"kpi:{body.code}",))
         cur.execute("SELECT coalesce(max(version), 0) + 1 AS v FROM kpis WHERE code = %s", (body.code,))
@@ -58,7 +58,7 @@ def save_kpi(body: KpiIn, user: User = Depends(require(*STAFF))):
                     " denominator, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (user.tenant_id, body.code, version, body.name, body.description, body.report_type,
                      None if body.agg == "count" else body.field, body.agg, body.unit,
-                     body.denominator if body.agg == "ratio" else None, user.id))
+                     body.denominator if body.agg in ("ratio", "per") else None, user.id))
         audit.record(cur, user.tenant_id, user.id, "kpi.saved", f"kpi:{body.code}:v{version}", body.model_dump())
     return {"code": body.code, "version": version}
 

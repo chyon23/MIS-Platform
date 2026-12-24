@@ -196,3 +196,5 @@ ol.checklist li.done b { color: var(--on_time); }
 ol.checklist li span { display: inline-block; width: 1.2rem; font-weight: 700; }
 h2.inline { display: inline; }
 summary { cursor: pointer; }
+details.model { border-top: 1px solid var(--line); padding: 0.6rem 0; }
+details.model ul.plain { margin: 0.5rem 0; }

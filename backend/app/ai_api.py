@@ -99,7 +99,14 @@ def _facts(run: dict) -> str:
     s, lines = run["summary"], []
     lines.append(f"Report: {s['title']}. Business date: {s['business_date']}. "
                  f"Branches reported: {s['branches_reported']} of {s['branches_total']}.")
-    if run["template"] == "stock_position":
+    if run["template"] == "daily_summary":
+        names = {c["code"]: f"{c['name']}{' (' + c['unit'] + ')' if c['unit'] else ''}" for c in s["columns"]}
+        lines.append("Total: " + "; ".join(f"{names[k]} {v or 'none'}" for k, v in s["total"].items()) + ".")
+        for r in s["rows"]:
+            lines.append(f"Branch {r['branch_code']} ({r['branch_name']}): " + (
+                "; ".join(f"{names[k]} {r[k] or 'none'}" for k in names) + "." if r["day_status"] == "accepted"
+                else ("no file received." if r["day_status"] == "missing" else "file not accepted.")))
+    elif run["template"] == "stock_position":
         t = s["total"]
         lines.append(f"Total stock value: {t['value']}. Low-stock items: {t['low']}. Out of stock: {t['zero']}. "
                      f"Negative stock lines (data problem): {t['negative']}. Not in SKU list: {t['unknown']}.")

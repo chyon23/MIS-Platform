@@ -8,7 +8,8 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import ai_api, audit, connector, feed, kpi_api, mapping, masters, onboarding, portal, recon_api, report_runs, templates
+from . import (ai_api, audit, business_models, connector, feed, kpi_api, mapping, masters, onboarding, portal, recon_api,
+               report_runs)
 from .db import tx
 from .deps import EMAIL, Role, User, current_user, require
 from .files import FileGone, ScannerUnavailable
@@ -52,7 +53,7 @@ app.include_router(kpi_api.router)
 app.include_router(connector.router)
 app.include_router(ai_api.router)
 app.include_router(feed.router)
-app.include_router(templates.router)
+app.include_router(business_models.router)
 app.include_router(onboarding.router)
 
 # ---------- auth ----------

@@ -23,13 +23,18 @@ interface StockSummary {
             kind: "negative" | "zero" | "low" }[];
   total: { qty: string; value: string; low: number; zero: number; negative: number; unknown: number };
 }
-type Template = "sales_flash" | "stock_position";
+interface DailySummary {
+  branches_reported: number; branches_total: number; columns: { code: string; name: string; unit: string | null }[];
+  rows: ({ branch_code: string; branch_name: string; day_status: "accepted" | "missing" | "not_accepted" } & Record<string, string | null>)[];
+  total: Record<string, string | null>;
+}
+type Template = "sales_flash" | "stock_position" | "daily_summary";
 interface Run {
   id: string; template: Template; version: number; status: RunStatus; sha256: string; pdf_sha256: string | null;
   generated_at: string; generated_by: string;
   decided_at: string | null; decided_by: string | null; decision_note: string | null; distributed_at: string | null;
   recipients: string[] | null;
-  summary: FlashSummary | StockSummary;
+  summary: FlashSummary | StockSummary | DailySummary;
   diff: { branch: string; field: string; old: string | number | null; new: string | number | null }[] | null;
   revises_version: number | null;
 }
@@ -39,9 +44,42 @@ const TONE: Record<RunStatus, string> = {
   pending_approval: "late", approved: "on_time", distributed: "on_time", rejected: "missing", superseded: "pending",
 };
 
-// A report type with a quantity but no amount is a stock report; otherwise a sales flash.
+// The money field a sales flash adds up: "amount" in older report types, "net_sales" in the business models.
+const moneyField = (rt?: ReportType) => (rt?.fields.some((f) => f.name === "amount") ? "amount"
+  : rt?.fields.some((f) => f.name === "net_sales") ? "net_sales" : null);
+// Stock (qty, no money) → stock position; money → sales flash; anything else → daily summary of its KPIs.
 const guessTemplate = (rt?: ReportType): Template =>
-  rt && rt.fields.some((f) => f.name === "qty") && !rt.fields.some((f) => f.name === "amount") ? "stock_position" : "sales_flash";
+  moneyField(rt) ? "sales_flash" : rt?.fields.some((f) => f.name === "qty") ? "stock_position" : "daily_summary";
+
+function SummaryFigures({ s, open }: { s: DailySummary; open: boolean }) {
+  const t = useT();
+  const cols = s.columns;
+  return (
+    <>
+      <p>
+        <b>{s.branches_reported}/{s.branches_total}</b> {t.branchesReported}
+        {cols.slice(0, 3).map((c) => <span key={c.code}> · {c.name} <b>{num(s.total[c.code])}{c.unit ? ` ${c.unit}` : ""}</b></span>)}
+      </p>
+      {open && (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>{t.colBranch}</th>{cols.map((c) => <th key={c.code}>{c.name}{c.unit ? ` (${c.unit})` : ""}</th>)}</tr></thead>
+            <tbody>
+              {s.rows.map((r) => (
+                <tr key={r.branch_code} className={r.day_status === "accepted" ? "" : "missing"}>
+                  <td><b>{r.branch_code}</b> <span className="muted">{r.branch_name}</span></td>
+                  {r.day_status === "accepted" ? cols.map((c) => <td key={c.code} className="num">{num(r[c.code])}</td>)
+                    : <td colSpan={cols.length}><span className="badge missing">{r.day_status === "missing" ? t.missing : t.notAccepted}</span></td>}
+                </tr>
+              ))}
+              <tr><td><b>{t.total}</b></td>{cols.map((c) => <td key={c.code} className="num"><b>{num(s.total[c.code])}</b></td>)}</tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
 
 function FlashFigures({ s, open }: { s: FlashSummary; open: boolean }) {
   const t = useT();
@@ -167,7 +205,9 @@ function AiSummary({ runId, canDraft }: { runId: string; canDraft: boolean }) {
 
 interface Schedule { id: string; report_type: string; template: Template; run_at: string; day_offset: 0 | 1; active: boolean }
 
-function AutoRun({ reportType, template, canEdit }: { reportType: string; template: Template; canEdit: boolean }) {
+function AutoRun({ reportType, template, amountField, canEdit }: {
+  reportType: string; template: Template; amountField: string | null; canEdit: boolean;
+}) {
   const t = useT();
   const [form, setForm] = useState({ run_at: "11:00", day_offset: 0 as 0 | 1, active: false });
   const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
@@ -180,7 +220,8 @@ function AutoRun({ reportType, template, canEdit }: { reportType: string; templa
   }, [reportType, template]);
   async function save() {
     try {
-      await api("/reports/schedules", { method: "PUT", body: JSON.stringify({ report_type: reportType, template, ...form }) });
+      await api("/reports/schedules", { method: "PUT", body: JSON.stringify({ report_type: reportType, template, ...form,
+        ...(amountField ? { amount_field: amountField } : {}) }) });
       setMsg({ kind: "ok", text: t.saved });
     } catch (e) {
       setMsg({ kind: "error", text: serverText(t, e instanceof Error ? e.message : String(e)) });
@@ -210,6 +251,7 @@ function AutoRun({ reportType, template, canEdit }: { reportType: string; templa
 export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
   const t = useT();
   const [reportType, setReportType] = useState(preferredType(reportTypes));
+  const currentType = reportTypes.find((rt) => rt.code === reportType);
   const [template, setTemplate] = useState<Template>(guessTemplate(reportTypes.find((r) => r.code === preferredType(reportTypes))));
   const [date, setDate] = useState(today());
   const [runs, setRuns] = useState<Run[]>([]);
@@ -280,11 +322,13 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
               <select value={template} onChange={(e) => setTemplate(e.target.value as Template)}>
                 <option value="sales_flash">{t.tpl_sales_flash}</option>
                 <option value="stock_position">{t.tpl_stock_position}</option>
+                <option value="daily_summary">{t.tpl_daily_summary}</option>
               </select>
             </label>
           )}
           {isStaff && (
-            <button type="button" onClick={() => act("/reports/runs", { report_type: reportType, business_date: date, template },
+            <button type="button" onClick={() => act("/reports/runs", { report_type: reportType, business_date: date, template,
+                                                       ...(moneyField(currentType) ? { amount_field: moneyField(currentType) } : {}) },
                                                        t.generated).then(() => setOpen(null))}>
               {t.generate}
             </button>
@@ -293,7 +337,7 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
         <p className="muted">{t.reportHelp}</p>
         {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
       </section>
-      <AutoRun reportType={reportType} template={template} canEdit={isStaff} />
+      <AutoRun reportType={reportType} template={template} amountField={moneyField(currentType)} canEdit={isStaff} />
 
       {runs.length === 0 && <p className="card muted">{t.noRuns}</p>}
       {runs.map((run) => {
@@ -333,8 +377,8 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
                 )}
               </details>
             )}
-            {run.template === "stock_position"
-              ? <StockFigures s={run.summary as StockSummary} open={open === run.id} />
+            {run.template === "stock_position" ? <StockFigures s={run.summary as StockSummary} open={open === run.id} />
+              : run.template === "daily_summary" ? <SummaryFigures s={run.summary as DailySummary} open={open === run.id} />
               : <FlashFigures s={run.summary as FlashSummary} open={open === run.id} />}
 
             <AiSummary runId={run.id} canDraft={isStaff && run.status !== "distributed" && run.status !== "superseded"} />
