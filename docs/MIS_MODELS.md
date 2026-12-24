@@ -54,10 +54,16 @@ KPI calculations available: sum, count, average, **ratio (%)** = sum(a) / sum(b)
 | `store_day` Daily store closing (Z-report) | each store | 10:00 next day | bills, net_sales, discount, returns, cash, card, mfs (bKash/Nagad) | cash + card + mfs = net_sales (warn) |
 | `stock` Closing stock | each store | 23:00 | sku (must be in the product list), qty | duplicate sku |
 | `bank` Bank deposits | head office (pick in Setup) | 18:00 | branch, ref, amount | |
+| `pos_lines` POS sales lines (optional) | stores picked in Setup | 23:30 | bill_no, line_no, sku, qty, price, amount | bill_no + line_no not repeated; qty × price = amount (warn); unknown SKU (warn) |
 
 Masters: products, monthly targets. KPIs: net sales, bills, average bill (per), return % and discount % (ratio),
-MTD target achievement. Reports: sales flash on net sales, stock position, daily summary. Reconciliation: store cash
-vs bank deposits.
+MTD target achievement; from POS lines: net sales (returns already subtracted), bills (distinct bill numbers),
+average bill (sales ÷ distinct bills), returned amount (negative lines). Reports: sales flash on net sales, stock
+position, daily summary (store closing and POS lines). Reconciliation: store cash vs bank deposits.
+
+POS lines: the same item twice on one bill is normal (scanned twice), so only a repeated bill + line number counts as
+a duplicate, and without a line number that check is off. A return is a line with negative qty and negative amount;
+a sign mix-up (qty -1, amount +140) breaks qty × price = amount and is flagged.
 
 ### 2. FMCG distributor (`distributor`)
 

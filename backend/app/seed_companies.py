@@ -238,6 +238,32 @@ class Company:
                 self.send(b, "stock", day, dt.time(22, rnd.randint(0, 50)), layout, rows)
 
 
+    def pos_files(self, layouts: dict[str, tuple], items: list[tuple], days: int, rnd: random.Random) -> None:
+        """POS line exports: an item scanned twice on one bill, some returns (negative lines), now and then a return
+        keyed with a positive amount (flagged by qty x price = amount)."""
+        for b, layout in layouts.items():
+            self.mapping(b, "pos_lines", layout[5], layout[:5])
+        for n in range(days, -1, -1):
+            day = TODAY - dt.timedelta(n)
+            for b, layout in layouts.items():
+                rows, bill = [], 1000 * (days - n + 1)
+                for _ in range(rnd.randint(90, 130)):
+                    bill += 1
+                    picks = rnd.sample(items, rnd.randint(1, 5))
+                    if rnd.random() < 0.15:
+                        picks.append(picks[0])  # scanned twice: a normal second line, not a duplicate
+                    for line, (code, _, _, price, _) in enumerate(picks, start=1):
+                        qty = rnd.randint(1, 3)
+                        rows.append([f"B-{bill}", line, code, qty, price, qty * price])
+                for r in range(rnd.randint(1, 4)):
+                    code, _, _, price, _ = rnd.choice(items)
+                    amount = -price if rnd.random() > 0.05 else price  # rare slip: return keyed as a sale amount
+                    rows.append([f"R-{bill + r + 1}", 1, code, -1, price, amount])
+                if "line_no" not in layout[5]:
+                    rows = [[r[0], *r[2:]] for r in rows]
+                self.send(b, "pos_lines", day, dt.time(23, rnd.randint(0, 25)), layout[:5], rows)
+
+
 def exists(domain: str) -> bool:
     with tx() as cur:
         cur.execute("SELECT 1 FROM auth_lookup(%s)", (f"admin@{domain}",))
@@ -264,6 +290,12 @@ STORE_LAYOUTS = {
     "excel": ("xlsx", ["Bills", "Net Sales", "Discount", "Returns", "Cash", "Card", "bKash/Nagad"], 3, "Data", False),
     "bangla": ("csv", ["বিল সংখ্যা", "নিট বিক্রি", "ছাড়", "ফেরত", "নগদ", "কার্ড", "বিকাশ/নগদ"], 1, None, True),
     "pos": ("csv", ["No. of Invoices", "Net Sale", "Disc", "Return", "Cash Amt", "Card Amt", "MFS Amt"], 1, None, False),
+}
+# POS exports for the two stores with a POS: one with line numbers, one without (repeat check then off)
+POS_LAYOUTS = {
+    "D01": ("csv", ["Invoice No", "Line", "Item Code", "Qty", "Rate", "Line Total"], 1, None, False,
+            ["bill_no", "line_no", "sku", "qty", "price", "amount"]),
+    "D02": ("xlsx", ["Bill", "Item", "Qty", "Price", "Amount"], 3, "Data", False, ["bill_no", "sku", "qty", "price", "amount"]),
 }
 STORE_LAYOUT = {"D01": "excel", "D02": "pos", "D03": "bangla", "D04": "pos", "D05": "excel", "D06": "bangla",
                 "C01": "pos", "S01": "excel"}
@@ -310,6 +342,8 @@ def retail() -> Company | None:
                 sales.setdefault(code, []).append(net)
                 cash_by_day.setdefault(day, []).append((code, cash))
     co.stock_files(stores, GROCERY, 20, rnd)
+    co.expect("pos_lines", list(POS_LAYOUTS))
+    co.pos_files(POS_LAYOUTS, GROCERY, 14, rnd)
     # Head office uploads bank deposits the next afternoon: mostly matching store cash, sometimes split, short or missing.
     for n in range(30, 0, -1):
         day = TODAY - dt.timedelta(n)
@@ -337,6 +371,7 @@ def retail() -> Company | None:
     co.reports("store_day", "sales_flash", range(7, -1, -1), "net_sales")
     co.reports("stock", "stock_position", range(1, 0, -1))
     co.reports("store_day", "daily_summary", range(1, 0, -1))
+    co.reports("pos_lines", "daily_summary", range(1, 0, -1))
     co.schedule("store_day", "sales_flash", "11:00", "net_sales")
     return co
 

@@ -1,7 +1,12 @@
 """Owner-only setup. Usage (from backend/):
     python -m app.bootstrap init
     python -m app.bootstrap create-tenant "Company Name" admin@example.com
-The admin password is read from a prompt (or BOOTSTRAP_PASSWORD for scripts).
+    python -m app.bootstrap list-tenants
+    python -m app.bootstrap export-tenant <company id> <out.zip>
+    python -m app.bootstrap delete-tenant <company id>
+The admin password is read from a prompt (or BOOTSTRAP_PASSWORD for scripts). delete-tenant asks for the exact company
+name (or DELETE_CONFIRM for scripts), removes every row and file of that company, and appends a receipt (id, time,
+row counts; no company data) to the anchor file.
 """
 import getpass
 import os
@@ -45,5 +50,36 @@ if __name__ == "__main__":
     elif sys.argv[1:2] == ["create-tenant"] and len(sys.argv) == 4:
         pw = os.environ.get("BOOTSTRAP_PASSWORD") or getpass.getpass("Admin password: ")
         print("Tenant %s, admin %s" % create_tenant(owner, sys.argv[2], sys.argv[3], pw))
+    elif sys.argv[1:2] == ["list-tenants"]:
+        with psycopg2.connect(owner) as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, name, created_at::date FROM tenants ORDER BY created_at")
+            for row in cur.fetchall():
+                print(*row, sep="  ")
+    elif sys.argv[1:2] == ["export-tenant"] and len(sys.argv) == 4:
+        from .tenant_data import export_zip
+        print(export_zip(sys.argv[2], sys.argv[3]))
+    elif sys.argv[1:2] == ["delete-tenant"] and len(sys.argv) == 3:
+        import datetime as dt
+        import json
+        from .jobs import anchor_file
+        from .tenant_data import delete_tenant
+        tenant_id = sys.argv[2]
+        with psycopg2.connect(owner) as conn, conn.cursor() as cur:
+            cur.execute("SELECT name FROM tenants WHERE id = %s", (tenant_id,))
+            row = cur.fetchone()
+        if not row:
+            raise SystemExit("No company with that id (see list-tenants)")
+        print(f"This permanently deletes every record and file of '{row[0]}'. Export it first (export-tenant).")
+        typed = os.environ.get("DELETE_CONFIRM") or input("Type the company name exactly to confirm: ")
+        if typed != row[0]:
+            raise SystemExit("Name did not match; nothing deleted.")
+        counts = delete_tenant(owner, tenant_id)
+        receipt = {"tenant_id": tenant_id, "deleted_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                   "deleted": counts}
+        path = anchor_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(receipt) + "\n")
+        print("Deleted:", counts)
     else:
         raise SystemExit(__doc__)

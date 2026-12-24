@@ -59,3 +59,13 @@ running without it. On Windows, create each with Task Scheduler ("Start a progra
 9. **Go live:** branches stop sending to WhatsApp; measure minutes saved against the Phase 0 baseline.
 
 Record onboarding hours per step: it is the main input to pricing and the Phase 1 exit criteria.
+
+## 5. When a company leaves: export, then delete
+
+1. `python -m app.bootstrap list-tenants` gives the company id.
+2. `python -m app.bootstrap export-tenant <id> <file.zip>` and hand the zip to the customer (or the admin downloads it
+   in Setup > Your company's data). It holds every record as CSV and every stored file, without secrets.
+3. `python -m app.bootstrap delete-tenant <id>` asks for the exact company name, then removes every row and file of
+   that company in one transaction. A receipt (id, time, row counts, no company data) is appended to the anchor file.
+4. Backups taken before the deletion still hold the data until they rotate out; tell the customer the date that happens.
+On a server run these inside the `migrate` container (`docker compose -f docker-compose.prod.yml run --rm migrate ...`).

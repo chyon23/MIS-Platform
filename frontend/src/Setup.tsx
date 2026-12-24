@@ -606,7 +606,7 @@ function BulkImport({ me, onDone }: { me: Me; onDone: () => void }) {
 
 interface Model {
   key: "retail" | "distributor" | "garments" | "restaurant"; name: string; applied: boolean;
-  report_types: { code: string; name: string; cutoff: string; fields: string[]; head_office: boolean }[];
+  report_types: { code: string; name: string; cutoff: string; fields: string[]; head_office: boolean; optional: boolean }[];
   kpis: { code: string; name: string; unit: string | null }[]; masters: string[]; reports: string[]; recons: string[];
 }
 
@@ -639,7 +639,7 @@ function BusinessModels({ onTypesChanged }: { onTypesChanged: () => void }) {
           <ul className="plain">
             {m.report_types.map((rt) => (
               <li key={rt.code}>
-                <b>{rt.name}</b> <small className="muted">({rt.head_office ? t.modelHeadOffice : t.modelEachBranch}, {t.cutoff} {rt.cutoff})</small>
+                <b>{rt.name}</b> <small className="muted">({rt.head_office ? t.modelHeadOffice : rt.optional ? t.modelOptional : t.modelEachBranch}, {t.cutoff} {rt.cutoff})</small>
                 <br /><small>{rt.fields.join(" · ")}</small>
               </li>
             ))}
@@ -760,6 +760,24 @@ function MorningSummary() {
   );
 }
 
+function CompanyData() {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = () => {
+    setBusy(true); setError("");
+    download("/setup/export", "company-data.zip").catch((e) => setError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false));
+  };
+  return (
+    <section className="card">
+      <h2>{t.exportTitle}</h2>
+      <p className="muted">{t.exportHelp}</p>
+      <button type="button" className="secondary" disabled={busy} onClick={run}>{busy ? t.exportBusy : t.exportButton}</button>
+      {error && <p className="msg error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
 function Retention() {
   const t = useT();
   const [days, setDays] = useState(90);
@@ -828,6 +846,7 @@ export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChang
       {me.role === "admin" && <FeedKeys key={`f${typesVersion}`} />}
       {me.role === "admin" && <MorningSummary />}
       {me.role === "admin" && <Retention />}
+      {me.role === "admin" && <CompanyData />}
       {me.role === "admin" && <AiSettings />}
     </div>
   );

@@ -555,3 +555,8 @@ GRANT EXECUTE ON FUNCTION api_key_lookup(uuid) TO mis_app;
 
 -- Owner's morning summary: who gets it (empty = not sent)
 ALTER TABLE tenant_settings ADD COLUMN IF NOT EXISTS summary_to text[] NOT NULL DEFAULT '{}';
+
+-- Line files (POS): distinct count (bills), sum per distinct value (average bill), returned amount (negative lines)
+ALTER TABLE kpis DROP CONSTRAINT IF EXISTS kpis_agg_check;
+ALTER TABLE kpis ADD CONSTRAINT kpis_agg_check
+    CHECK (agg IN ('sum','count','avg','achievement','ratio','per','distinct','per_distinct','returns'));

@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api, Me, ReportType } from "./api";
 import { serverText, today, useT } from "./i18n";
 
-type Agg = "sum" | "count" | "avg" | "achievement" | "ratio" | "per";
+type Agg = "sum" | "count" | "avg" | "achievement" | "ratio" | "per" | "distinct" | "per_distinct" | "returns";
 interface KpiValue {
   code: string; version: number; name: string; unit: string | null; agg: Agg; total: string | null;
   total_alert: "warn" | "critical" | null;
@@ -28,13 +28,17 @@ function KpiForm({ reportTypes, onSaved }: { reportTypes: ReportType[]; onSaved:
   const t = useT();
   const [f, setF] = useState({ code: "", name: "", report_type: reportTypes[0]?.code ?? "", agg: "sum" as Agg, field: "", denominator: "", unit: "" });
   const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
-  const numeric = reportTypes.find((r) => r.code === f.report_type)?.fields.filter((x) => x.type === "number" || x.type === "integer") ?? [];
+  const allFields = reportTypes.find((r) => r.code === f.report_type)?.fields ?? [];
+  const numeric = allFields.filter((x) => x.type === "number" || x.type === "integer");
+  const fieldChoices = f.agg === "distinct" ? allFields : numeric;  // distinct counts any field, e.g. bill numbers
+  const denomChoices = f.agg === "per_distinct" ? allFields : numeric;
+  const needsDenom = f.agg === "ratio" || f.agg === "per" || f.agg === "per_distinct";
   async function submit(e: FormEvent) {
     e.preventDefault();
     try {
       const r = await api<{ version: number }>("/kpis", { method: "POST", body: JSON.stringify({
-        ...f, field: f.agg === "count" ? null : f.field || numeric[0]?.name, unit: f.unit || null,
-        denominator: f.agg === "ratio" || f.agg === "per" ? f.denominator || numeric[1]?.name || numeric[0]?.name : null }) });
+        ...f, field: f.agg === "count" ? null : f.field || fieldChoices[0]?.name, unit: f.unit || null,
+        denominator: needsDenom ? f.denominator || denomChoices[1]?.name || denomChoices[0]?.name : null }) });
       setMsg({ kind: "ok", text: `${t.saved} (${t.version} ${r.version})` });
       onSaved();
     } catch (err) {
@@ -55,20 +59,20 @@ function KpiForm({ reportTypes, onSaved }: { reportTypes: ReportType[]; onSaved:
         </label>
         <label>{t.calculation}
           <select value={f.agg} onChange={(e) => setF({ ...f, agg: e.target.value as Agg })}>
-            {(["sum", "count", "avg", "achievement", "ratio", "per"] as Agg[]).map((a) => <option key={a} value={a}>{t[`agg_${a}`]}</option>)}
+            {(["sum", "count", "avg", "achievement", "ratio", "per", "distinct", "per_distinct", "returns"] as Agg[]).map((a) => <option key={a} value={a}>{t[`agg_${a}`]}</option>)}
           </select>
         </label>
         {f.agg !== "count" && (
           <label>{t.fieldName}
-            <select value={f.field || numeric[0]?.name || ""} onChange={(e) => setF({ ...f, field: e.target.value })}>
-              {numeric.map((x) => <option key={x.name}>{x.name}</option>)}
+            <select value={f.field || fieldChoices[0]?.name || ""} onChange={(e) => setF({ ...f, field: e.target.value })}>
+              {fieldChoices.map((x) => <option key={x.name}>{x.name}</option>)}
             </select>
           </label>
         )}
-        {(f.agg === "ratio" || f.agg === "per") && (
+        {needsDenom && (
           <label>{t.denominator}
-            <select value={f.denominator || numeric[1]?.name || numeric[0]?.name || ""} onChange={(e) => setF({ ...f, denominator: e.target.value })}>
-              {numeric.map((x) => <option key={x.name}>{x.name}</option>)}
+            <select value={f.denominator || denomChoices[1]?.name || denomChoices[0]?.name || ""} onChange={(e) => setF({ ...f, denominator: e.target.value })}>
+              {denomChoices.map((x) => <option key={x.name}>{x.name}</option>)}
             </select>
           </label>
         )}

@@ -59,6 +59,25 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
         field = field or kpi["field"]
         return [Decimal(str(d[field])) for d in data_rows if d.get(field) is not None]
 
+    if kpi["agg"] in ("distinct", "per_distinct"):
+        # line files (POS): distinct = how many different values (bills); per_distinct = sum(field) / that count
+        branches, num_all, den_all = {}, Decimal(0), 0
+        for code, st in status.items():
+            if st != "accepted":
+                branches[code] = None
+                continue
+            key = kpi["field"] if kpi["agg"] == "distinct" else kpi["denominator"]
+            count = len({str(d[key]) for d in rows[code] if d.get(key) is not None})
+            num = Decimal(count) if kpi["agg"] == "distinct" else sum(numbers(rows[code]), Decimal(0))
+            branches[code] = num if kpi["agg"] == "distinct" else ((num / count).quantize(Q) if count else None)
+            num_all += num
+            den_all += count  # bill numbers are per branch, so branch counts add up
+        if not any(st == "accepted" for st in status.values()):
+            total = None
+        else:
+            total = num_all if kpi["agg"] == "distinct" else ((num_all / den_all).quantize(Q) if den_all else None)
+        return {"branches": branches, "total": total, "status": status}
+
     if kpi["agg"] in ("ratio", "per"):  # sum(field) / sum(denominator) (x 100 for ratio), weighted the same for the total
         scale = 100 if kpi["agg"] == "ratio" else 1
         branches, num_all, den_all = {}, Decimal(0), Decimal(0)
@@ -84,9 +103,11 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
             all_count += len(rows[code])
             continue
         nums = numbers(rows[code])
+        if kpi["agg"] == "returns":  # returned amount: the negative lines, shown as a positive figure
+            nums = [-n for n in nums if n < 0]
         all_sum += sum(nums, Decimal(0))
         all_count += len(nums)
-        if kpi["agg"] == "sum":
+        if kpi["agg"] in ("sum", "returns"):
             branches[code] = sum(nums, Decimal(0))
         else:  # avg
             branches[code] = (sum(nums, Decimal(0)) / len(nums)).quantize(Q) if nums else None
@@ -95,7 +116,7 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
         total = None
     elif kpi["agg"] == "count":
         total = Decimal(all_count)
-    elif kpi["agg"] == "sum":
+    elif kpi["agg"] in ("sum", "returns"):
         total = all_sum
     else:
         total = (all_sum / all_count).quantize(Q) if all_count else None

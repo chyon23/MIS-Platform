@@ -19,9 +19,10 @@ def _f(name, label, type="number", required=False, **extra):
             **({"min": 0} if type in ("number", "integer") else {}), **extra}
 
 
-def _rt(code, name, cutoff, fields, key_fields=(), rules=(), head_office=False):
+def _rt(code, name, cutoff, fields, key_fields=(), rules=(), head_office=False, optional=False):
+    """head_office: one sender, picked in Setup. optional: only the branches picked in Setup send it."""
     return {"code": code, "name": name, "cutoff": cutoff, "fields": fields, "key_fields": list(key_fields),
-            "rules": list(rules), "head_office": head_office}
+            "rules": list(rules), "head_office": head_office, "optional": optional}
 
 
 def _lte(small, big, severity="warn"):
@@ -32,6 +33,17 @@ def _lte(small, big, severity="warn"):
 STOCK = _rt("stock", "Closing stock", "23:00",
             [_f("sku", "SKU", "text", True, lookup="sku"),
              {"name": "qty", "label": "Closing qty", "type": "number", "required": True}], ["sku"])
+
+# POS export: one row per bill line. The same item twice on a bill is normal (scanned twice), so only bill + line
+# number is a duplicate; without a line number that check is off. Returns are negative lines (qty and amount both
+# negative: qty x price = amount still holds, so a sign mix-up is caught by the same rule).
+POS = _rt("pos_lines", "POS sales lines", "23:30",
+          [_f("bill_no", "Bill no", "text", True), _f("line_no", "Line no", "integer"),
+           _f("sku", "SKU", "text", True, lookup="sku", severity="warn"),
+           {"name": "qty", "label": "Qty", "type": "number", "required": True}, _f("price", "Price"),
+           {"name": "amount", "label": "Amount", "type": "number", "required": True}],
+          ["bill_no", "line_no"], [{"type": "product", "fields": ["qty", "price"], "equals": "amount", "severity": "warn"}],
+          optional=True)
 
 # KPI: (code, name, report type, field, calculation, denominator, unit)
 MODELS = {
@@ -46,16 +58,21 @@ MODELS = {
             _rt("bank", "Bank deposits", "18:00",
                 [_f("branch", "Branch", "text", True), _f("ref", "Reference", "text"), _f("amount", "Amount", required=True)],
                 head_office=True),
+            POS,
         ],
         "kpis": [("store_sales", "Net sales", "store_day", "net_sales", "sum", None, "Tk"),
                  ("store_bills", "Bills", "store_day", "bills", "sum", None, "bills"),
                  ("store_avg_bill", "Average bill", "store_day", "net_sales", "per", "bills", "Tk"),
                  ("store_return_pct", "Returns", "store_day", "returns", "ratio", "net_sales", "%"),
                  ("store_discount_pct", "Discount", "store_day", "discount", "ratio", "net_sales", "%"),
-                 ("store_target", "MTD target achievement", "store_day", "net_sales", "achievement", None, "%")],
+                 ("store_target", "MTD target achievement", "store_day", "net_sales", "achievement", None, "%"),
+                 ("pos_sales", "POS net sales", "pos_lines", "amount", "sum", None, "Tk"),
+                 ("pos_bills", "POS bills", "pos_lines", "bill_no", "distinct", None, "bills"),
+                 ("pos_avg_bill", "POS average bill", "pos_lines", "amount", "per_distinct", "bill_no", "Tk"),
+                 ("pos_returns", "POS returns", "pos_lines", "amount", "returns", None, "Tk")],
         "masters": ["skus", "targets"],
         "reports": [("sales_flash", "store_day", "net_sales"), ("stock_position", "stock", None),
-                    ("daily_summary", "store_day", None)],
+                    ("daily_summary", "store_day", None), ("daily_summary", "pos_lines", None)],
         "recons": [("store_cash_vs_bank", "Store cash vs bank deposits",
                     {"report_type": "store_day", "amount_field": "cash", "branch_field": None, "label": "Store cash"},
                     {"report_type": "bank", "amount_field": "amount", "branch_field": "branch", "label": "Bank deposits"})],
@@ -141,10 +158,11 @@ def list_models(user: User = Depends(require(*STAFF))):
     return [{"key": k, "name": m["name"],
              "applied": all(rt["code"] in have for rt in m["report_types"]),
              "report_types": [{"code": rt["code"], "name": rt["name"], "cutoff": rt["cutoff"],
-                               "fields": [f["label"] for f in rt["fields"]], "head_office": rt["head_office"]}
+                               "fields": [f["label"] for f in rt["fields"]], "head_office": rt["head_office"],
+                               "optional": rt["optional"]}
                               for rt in m["report_types"]],
              "kpis": [{"code": k[0], "name": k[1], "unit": k[6]} for k in m["kpis"]],
-             "masters": m["masters"], "reports": [r[0] for r in m["reports"]],
+             "masters": m["masters"], "reports": list(dict.fromkeys(r[0] for r in m["reports"])),
              "recons": [r[1] for r in m["recons"]]} for k, m in MODELS.items()]
 
 
@@ -156,11 +174,11 @@ def apply_model(key: str, user: User = Depends(require(*STAFF))):
     created = []
     with tx(user.tenant_id, user.id) as cur:
         for rt in m["report_types"]:
-            # head-office reports: nobody is expected until the admin picks the sender in Setup
+            # head-office and optional reports: nobody is expected until the admin picks who sends them in Setup
             cur.execute("INSERT INTO report_types (tenant_id, code, name, cutoff, fields, key_fields, rules, expected_branches)"
                         " VALUES (%s, %s, %s, %s, %s, %s, %s, %s::uuid[]) ON CONFLICT (tenant_id, code) DO NOTHING RETURNING id",
                         (user.tenant_id, rt["code"], rt["name"], rt["cutoff"], json.dumps(rt["fields"]), rt["key_fields"],
-                         json.dumps(rt["rules"]), [] if rt["head_office"] else None))
+                         json.dumps(rt["rules"]), [] if rt["head_office"] or rt["optional"] else None))
             if cur.fetchone():
                 created.append(f"report_type:{rt['code']}")
         for code, name, rt_code, field, agg, denominator, unit in m["kpis"]:
