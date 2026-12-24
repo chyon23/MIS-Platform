@@ -56,13 +56,14 @@ def to_number(value):
         raise ValueError
     if isinstance(value, (int, float)):
         return float(value)
-    text = str(value).translate(BN_DIGITS).strip()
-    text = re.sub(r"(?i)^(tk\.?|bdt|৳)\s*", "", text).replace(",", "").replace(" ", "")
+    text = re.sub(r"\s+", "", str(value).translate(BN_DIGITS)).replace("\u2212", "-")  # \s covers NBSP from web copies
+    text = re.sub(r"(?i)^(tk\.?|bdt|৳)|(tk\.?|bdt|৳|টাকা)$|/[-=]$", "", text).replace(",", "")  # 500 Tk, 12500/-
     negative = text.startswith("(") and text.endswith(")")  # accounting style (1,200)
     return -float(text[1:-1]) if negative else float(text)
 
 
-DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d-%b-%Y", "%d %b %Y")
+DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d.%m.%y",
+                "%d-%b-%Y", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%B %d, %Y")
 
 
 def to_date(value) -> dt.date:

@@ -42,6 +42,12 @@ class Parser(unittest.TestCase):
         self.assertEqual(to_number("(300)"), -300)
         self.assertEqual(to_date("২২/১২/২০২৬"), dt.date(2026, 12, 22))
         self.assertEqual(to_date("05/01/2026"), dt.date(2026, 1, 5))  # day first
+        # forms seen in real Bangladeshi files and web copies
+        for text in ("12500/-", "12500/=", "BDT 12,500/-", "12500 Tk", "১২৫০০ টাকা", "12\xa0500", "৳ 12,500"):
+            self.assertEqual(to_number(text), 12500, text)
+        self.assertEqual(to_number("\u2212500"), -500)
+        for text in ("24 December 2026", "2026/12/24", "24.12.26", "Dec 24, 2026"):
+            self.assertEqual(to_date(text), dt.date(2026, 12, 24), text)
         with self.assertRaises(ValueError):
             to_number("abc")
 
