@@ -25,7 +25,7 @@ Sign the data processing agreement first (draft: `docs/legal/DPA_TEMPLATE.md`, h
 
 ## Day 2-4: reports and file formats
 
-5. Setup > **Templates** (production, headcount) or Setup > Report types: fields, which are required, min/max, key fields (duplicates), cross-checks. Set the cut-off and which branches send each report.
+5. Setup > **Business model**: pick the company's model (retail, distributor, garments, restaurant); it adds the report types, checks, KPIs and reports in one click. Then Setup > Report types to adjust: fields, which are required, min/max, key fields (duplicates), cross-checks. Set the cut-off and which branches send each report.
 6. Master data: upload SKUs and targets (templates in that tab).
 7. For each branch: upload its real file in **File upload**; the first time it waits for a format. Match columns once on the format screen (AI suggestions if the company turned AI on). Save: the file is processed and the same layout is recognised from then on. The checklist shows formats done / needed.
 8. Fix what the validation finds with the branch (wrong codes, negative quantities, totals rows). Adjust a rule only if the branch is right.
