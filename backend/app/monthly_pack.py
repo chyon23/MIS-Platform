@@ -122,6 +122,10 @@ def pack_html(summary: dict, inputs: list, version: int, generated_at: dt.dateti
         f'<tr><td class="n">{p["rank"]}</td><td>{e(p["name"])}</td><td>{e(p["branch"])}</td><td class="n">{fmt(p["amount"])}</td>'
         f'<td class="n">{p["days"]}</td><td class="n">{pc(p["strike_rate"])}</td><td class="n">{p["lines_per_call"] or "—"}</td></tr>'
         for p in summary["people"] + summary["people_bottom"])
+    if summary["people_bottom"] and summary["people_bottom"][0]["rank"] > len(summary["people"]) + 1:
+        top_rows = len(summary["people"])  # mark the ranks left out between the top and bottom lists
+        cut = people.split("</tr>")
+        people = "</tr>".join(cut[:top_rows]) + '</tr><tr><td class="n">…</td><td colspan="6"></td></tr>' + "</tr>".join(cut[top_rows:])
     discipline = "".join(
         f'<tr><td>{e(r["code"])}</td><td>{e(r["name"])}</td><td class="n">{r["expected"]}</td><td class="n">{r["on_time"]}</td>'
         f'<td class="n">{r["late"]}</td><td class="n">{r["missing"]}</td><td class="n">{r["rejected_files"]}</td>'

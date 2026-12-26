@@ -17,7 +17,9 @@ onnxruntime.disable_telemetry_events()  # the voice-activity filter runs on onnx
 MAX_AUDIO = 10 * 1024 * 1024
 MAX_SECONDS = 180
 LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "bn") or None  # empty = detect; DSRs mostly speak Bangla
-model = WhisperModel(os.environ["WHISPER_MODEL"], device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
+# Half the logical CPUs: on hyper-threaded machines all of them made a 13 s recording take 57 s instead of 12-27 s
+THREADS = int(os.environ.get("WHISPER_THREADS") or max(1, (os.cpu_count() or 2) // 2))
+model = WhisperModel(os.environ["WHISPER_MODEL"], device="cpu", compute_type="int8", cpu_threads=THREADS)
 one_at_a_time = threading.Lock()  # one transcription uses all cores; a queue beats running several at once
 
 

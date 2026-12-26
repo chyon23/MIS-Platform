@@ -107,6 +107,11 @@ def suggest(headers: list, fields: list[dict]) -> dict:
     return out
 
 
+def rows_from_one(issues: list[dict]) -> list[dict]:
+    """The checks count the header as row 1. A chat report has no header the sender ever saw: its first row is row 1."""
+    return [{**i, "row": i["row"] - 1} if isinstance(i.get("row"), int) else i for i in issues]
+
+
 def issue(code: str, row=None, field=None, value=None, severity="block", **params) -> dict:
     out = {"code": code, "severity": severity, "row": row, "field": field}
     if value is not None:

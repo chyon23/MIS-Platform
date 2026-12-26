@@ -25,7 +25,7 @@ from .ai import AiFailed, ask_json, numbers_in, require_ai, server_enabled, tena
 from .db import tx
 from .deps import User, require
 from .files import FileRejected, store
-from .parse import apply_mapping, convert, is_blank
+from .parse import apply_mapping, convert, is_blank, rows_from_one
 from .portal import STAFF, as_uuid, record_submission
 
 router = APIRouter(prefix="/chat")
@@ -98,12 +98,7 @@ def _check(rt: dict, rows: list[dict], cur) -> list[dict]:
         cur.execute("SELECT code_norm FROM skus WHERE active")
         lookups["sku"] = {r["code_norm"] for r in cur.fetchall()}
     _, issues, _ = apply_mapping(grid, 1, {n: n for n in names}, rt["fields"], rt["key_fields"], lookups, rt["rules"])
-    return _rows_from_one(issues)
-
-
-def _rows_from_one(issues: list[dict]) -> list[dict]:
-    """The checks count the header as row 1; on the chat screen the first value row is row 1."""
-    return [{**i, "row": i["row"] - 1} if isinstance(i.get("row"), int) else i for i in issues]
+    return rows_from_one(issues)
 
 
 def _fill_line_numbers(rt: dict, rows: list[dict]) -> None:
@@ -286,4 +281,4 @@ def submit(body: SubmitIn, user: User = Depends(require("submitter", *STAFF))):
             raise HTTPException(422, str(e))
         audit.record(cur, user.tenant_id, user.id, "chat.submitted", f"submission:{result['id']}",
                      {"photos": body.photos, "message_chars": len(body.message)})
-        return {**result, "issues": _rows_from_one(result["issues"])}
+        return result  # processing already numbers chat rows from 1

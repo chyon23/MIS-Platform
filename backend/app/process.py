@@ -5,7 +5,7 @@ import json
 from . import audit
 from .files import load
 from .notify import send_email
-from .parse import Unreadable, apply_mapping, describe, issue, read_sheet
+from .parse import Unreadable, apply_mapping, describe, issue, read_sheet, rows_from_one
 
 
 def process(cur, tenant_id, submission_id, notify: bool = True) -> dict:
@@ -44,6 +44,8 @@ def process(cur, tenant_id, submission_id, notify: bool = True) -> dict:
         except Unreadable:
             issues, outcome = [issue("unreadable")], "rejected"
 
+    if sub["channel"] == "chat":  # the board, the email and the reply all count the sender's rows from 1
+        issues = rows_from_one(issues)
     cur.execute("DELETE FROM submission_rows WHERE submission_id = %s", (submission_id,))
     if outcome == "accepted":
         cur.executemany("INSERT INTO submission_rows (tenant_id, submission_id, source_row, data) VALUES (%s, %s, %s, %s)",

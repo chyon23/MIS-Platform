@@ -207,6 +207,13 @@ class ChatReport(unittest.TestCase):
         again = self.read(photos=[photo]).json()
         self.assertIsNotNone(again["sent_before"])  # the same picture, byte for byte, was confirmed before
 
+    def test_rejected_chat_rows_count_from_one(self):
+        r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": "dsr_sales", "business_date": "2026-12-07",
+                                                                "rows": [{"dsr": "", "amount": "5"}]}).json()
+        self.assertEqual((r["processing"], [(i["code"], i["row"]) for i in r["issues"]]), ("rejected", [("required", 1)]))
+        stored = self.c.get("/submissions", headers=self.h, params={"report_type": "dsr_sales", "business_date": "2026-12-07"}).json()
+        self.assertEqual(stored[0]["issues"][0]["row"], 1)  # the board and the email say row 1 too
+
 
 if __name__ == "__main__":
     unittest.main()

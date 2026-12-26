@@ -263,6 +263,37 @@ class Company:
                     rows = [[r[0], *r[2:]] for r in rows]
                 self.send(b, "pos_lines", day, dt.time(23, rnd.randint(0, 25)), layout[:5], rows)
 
+    def memo_files(self, branches: list[str], items: list[tuple], days: int, rnd: random.Random) -> None:
+        """Shop order memos as the reader would turn them into rows: the memo's written total on its first line,
+        now and then a DSR's own arithmetic slip (qty x rate != amount), and once a memo number sent again the
+        next day (the duplicate check flags it)."""
+        fields = ["memo_no", "line_no", "dsr", "party", "sku", "qty", "rate", "amount", "memo_total"]
+        layout = ("csv", fields, 1, None, False)
+        for b in branches:
+            self.mapping(b, "order_memo", fields, layout)
+        self.expect("order_memo", branches)
+        last: dict[str, list] = {}
+        for n in range(days, -1, -1):
+            day = TODAY - dt.timedelta(n)
+            if day.weekday() == 4:
+                continue
+            for i, b in enumerate(branches):
+                rows, memo = [], 7000 + 1000 * i + 20 * (days - n)
+                for _ in range(rnd.randint(8, 14)):
+                    memo += 1
+                    dsr, shop = rnd.choice(DSR_NAMES[:5]), rnd.choice(SHOPS)
+                    lines = []
+                    for code, _, _, price, _ in rnd.sample(items, rnd.randint(2, 5)):
+                        qty = rnd.choice([6, 10, 12, 24, 36, 48])
+                        lines.append([qty, price, qty * price + (100 if rnd.random() < 0.02 else 0), code])
+                    total = sum(x[2] for x in lines)  # the total as written, slips included
+                    rows += [[f"{b}-{memo}", k, dsr, shop, code, qty, price, amount, total if k == 1 else ""]
+                             for k, (qty, price, amount, code) in enumerate(lines, start=1)]
+                if n == 3 and b in last:
+                    rows += [[r[0], 100 + r[1], *r[2:]] for r in last[b][:2]]  # yesterday's memo again: a copy
+                last[b] = rows
+                self.send(b, "order_memo", day, dt.time(21, rnd.randint(0, 50)), layout, rows)
+
 
 def exists(domain: str) -> bool:
     with tx() as cur:
@@ -444,6 +475,7 @@ def distributor() -> Company | None:
                     left -= amount
                 co.send(code, "collections", day, dt.time(20, rnd.randint(30, 59)), COLLECTION_LAYOUT, coll)
     co.stock_files(depots, FMCG, 20, rnd)
+    co.memo_files(["DHK", "CUM"], FMCG, 14, rnd)
     co.targets({c: sum(v) / len(v) * 26 * 1.05 for c, v in sales.items()})
     co.thresholds([("dsr_strike_rate", "<", 60, "branch", "warn"), ("dsr_target", "<", 95, "total", "critical")])
     co.check_kpis()
