@@ -5,21 +5,55 @@ import { issueText, serverText, useT } from "./i18n";
 interface Draft {
   report_type: string | null; report_name?: string; business_date?: string; fields?: FieldSpec[];
   rows?: Record<string, string>[]; issues?: Issue[]; check?: { row: number; field: string }[];
-  from_photo?: boolean; question: string; photos: string[];
+  from_photo?: boolean; from_voice?: boolean; heard?: string; question: string; photos: string[];
 }
 
 /** Report by message or photo: the AI fills the report, the sender checks every value, nothing is saved before Send. */
 export function ChatReport({ branchId, onSent }: { branchId: string | null; onSent: () => void }) {
   const t = useT();
   const [enabled, setEnabled] = useState(false);
+  const [voice, setVoice] = useState(false);
+  const [recorder, setRecorder] = useState<MediaRecorder | null>(null);
+  const [recording, setRecording] = useState<{ blob: Blob; seconds: number } | null>(null);
+  const [elapsed, setElapsed] = useState(0);
   const [text, setText] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "late" | "error"; text: string; issues?: Issue[] } | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { api<{ enabled: boolean }>("/chat/enabled").then((r) => setEnabled(r.enabled)).catch(() => {}); }, []);
+  useEffect(() => {
+    api<{ enabled: boolean; voice: boolean }>("/chat/enabled")
+      .then((r) => { setEnabled(r.enabled); setVoice(r.voice && !!navigator.mediaDevices?.getUserMedia); }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!recorder) return;
+    const id = setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [recorder]);
+  useEffect(() => { if (recorder?.state === "recording" && elapsed >= 180) recorder.stop(); }, [recorder, elapsed]);  // 3 min max
   if (!enabled) return null;
+
+  async function startRecording() {
+    setMsg(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      const parts: Blob[] = [];
+      const started = Date.now();
+      rec.ondataavailable = (e) => parts.push(e.data);
+      rec.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        setRecording({ blob: new Blob(parts, { type: rec.mimeType }), seconds: Math.round((Date.now() - started) / 1000) });
+        setRecorder(null);
+      };
+      rec.start();
+      setElapsed(0);
+      setRecorder(rec);
+    } catch {
+      setMsg({ kind: "error", text: t.chatMicDenied });
+    }
+  }
 
   async function read(e: FormEvent) {
     e.preventDefault();
@@ -27,6 +61,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
     form.append("text", text);
     if (branchId) form.append("branch_id", branchId);
     for (const f of Array.from(photoInput.current?.files ?? [])) form.append("photos", f);
+    if (recording) form.append("audio", recording.blob, recording.blob.type.includes("ogg") ? "voice.ogg" : recording.blob.type.includes("mp4") ? "voice.m4a" : "voice.webm");
     setBusy(true); setMsg(null); setDraft(null);
     try {
       const d = await api<Draft>("/chat/read", { method: "POST", body: form });
@@ -50,7 +85,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
         setMsg({ kind: "error", text: t.resRejected, issues: r.issues.filter((i) => i.severity !== "info") });
       else {
         setMsg(r.late ? { kind: "late", text: `${t.receivedLate} ${t.resAccepted}` } : { kind: "ok", text: t.resAccepted });
-        setDraft(null); setText("");
+        setDraft(null); setText(""); setRecording(null);
         if (photoInput.current) photoInput.current.value = "";
       }
       onSent();
@@ -77,7 +112,21 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
           {t.chatPhotos}
           <input ref={photoInput} type="file" multiple accept="image/jpeg,image/png,image/webp" capture="environment" />
         </label>
-        <button disabled={busy}>{busy && !draft ? t.chatReading : t.chatRead}</button>
+        {voice && (
+          <div className="row">
+            {recorder ? (
+              <button type="button" className="secondary" onClick={() => recorder.stop()}>
+                {t.chatStop} ({Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")})
+              </button>
+            ) : recording ? (
+              <span>{t.chatRecorded} ({recording.seconds} s){" "}
+                <button type="button" className="link" onClick={() => setRecording(null)}>{t.chatRemove}</button></span>
+            ) : (
+              <button type="button" className="secondary" disabled={busy} onClick={startRecording}>{t.chatRecord}</button>
+            )}
+          </div>
+        )}
+        <button disabled={busy || !!recorder}>{busy && !draft ? (recording ? t.chatListening : t.chatReading) : t.chatRead}</button>
       </form>
 
       {draft?.rows && (
@@ -85,8 +134,9 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
           <p><strong>{draft.report_name}</strong> · {t.date}{" "}
             <input type="date" value={draft.business_date} onChange={(e) => setDraft({ ...draft, business_date: e.target.value })} />
           </p>
+          {draft.heard && <p className="muted">{t.chatHeard}: “{draft.heard}”</p>}
           {draft.question && <p className="msg late" role="status">{draft.question}</p>}
-          <p className="muted">{draft.from_photo ? t.chatCheckPhoto : t.chatCheckText}</p>
+          <p className="muted">{draft.from_photo ? t.chatCheckPhoto : draft.from_voice ? t.chatCheckVoice : t.chatCheckText}</p>
           <div className="table-wrap">
             <table>
               <thead><tr>{draft.fields!.map((f) => <th key={f.name}>{f.label ?? f.name}{f.required ? " *" : ""}</th>)}<th /></tr></thead>

@@ -1,7 +1,10 @@
 """Report by message or photo, with a fake Claude: the AI only drafts, the sender confirms, the normal checks decide."""
+import json
 import os
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from app import ai
@@ -10,10 +13,30 @@ from tests.test_ai_whatsapp import FakeClaude
 
 DAY = "2026-12-10"
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+OGG = b"OggS" + b"\0" * 60
+
+
+class SpeechStub(BaseHTTPRequestHandler):
+    """Stands in for the Whisper service."""
+    heard, received = "আজ রাসেল বিক্রি চুরাশি হাজার", []
+
+    def do_POST(self):
+        SpeechStub.received.append(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.dumps({"text": SpeechStub.heard, "language": "bn", "seconds": 4.2}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
 
 
 def setUpModule():
-    global STORAGE
+    global STORAGE, STUB
+    STUB = ThreadingHTTPServer(("127.0.0.1", 0), SpeechStub)
+    threading.Thread(target=STUB.serve_forever, daemon=True).start()
     STORAGE = tempfile.TemporaryDirectory()
     os.environ["STORAGE_DIR"] = STORAGE.name
     owner = fresh_db()
@@ -22,6 +45,7 @@ def setUpModule():
 
 
 def tearDownModule():
+    STUB.shutdown()
     reset_pool()
     STORAGE.cleanup()
 
@@ -105,7 +129,7 @@ class ChatReport(unittest.TestCase):
 
     def test_unknown_and_bad_input(self):
         self.fake.answer({"report_type": "unknown", "business_date": "", "rows": [], "question": "কোন রিপোর্ট?"})
-        self.assertEqual(self.read("hello").json(), {"report_type": None, "question": "কোন রিপোর্ট?", "photos": []})
+        self.assertEqual(self.read("hello").json(), {"report_type": None, "question": "কোন রিপোর্ট?", "photos": [], "heard": ""})
         self.assertEqual(self.read(photos=[b"GIF89a.."]).status_code, 422)
         self.assertEqual(self.read().status_code, 422)
         r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": "dsr_sales", "business_date": DAY,
@@ -140,6 +164,31 @@ class ChatReport(unittest.TestCase):
         r = self.c.put("/report-types/order_memo/fields", headers=self.h,
                        json={"fields": rt["fields"], "key_fields": rt["key_fields"], "rules": [bad]})
         self.assertEqual(r.status_code, 422)
+
+    def test_voice(self):
+        ogg = [("audio", ("voice.ogg", OGG, "audio/ogg"))]
+        with mock.patch.dict(os.environ, {"SPEECH_URL": ""}):
+            self.assertFalse(self.c.get("/chat/enabled", headers=self.sub).json()["voice"])
+            self.assertEqual(self.c.post("/chat/read", headers=self.sub, files=ogg).status_code, 503)
+        with mock.patch.dict(os.environ, {"SPEECH_URL": f"http://127.0.0.1:{STUB.server_port}"}):
+            self.assertTrue(self.c.get("/chat/enabled", headers=self.sub).json()["voice"])
+            bad = self.c.post("/chat/read", headers=self.sub, files=[("audio", ("v.txt", b"hello there", "text/plain"))])
+            self.assertEqual(bad.status_code, 422)
+            self.fake.answer({"report_type": "dsr_sales", "business_date": DAY, "question": "",
+                              "rows": [cells(dsr="Rasel", amount=84000)]})
+            d = self.c.post("/chat/read", headers=self.sub, files=ogg).json()
+            self.assertEqual(SpeechStub.received[-1], OGG)                      # the audio went to our own service
+            self.assertIn("চুরাশি হাজার", self.fake.sent())                      # only the text went to the AI
+            self.assertNotIn("image", str(self.fake.requests[-1]["messages"]))
+            self.assertEqual((d["heard"], d["from_voice"], d["check"], len(d["photos"])),
+                             (SpeechStub.heard, True, [], 1))                   # recording kept as evidence
+            SpeechStub.heard = "  "
+            self.assertEqual(self.c.post("/chat/read", headers=self.sub, files=ogg).status_code, 422)  # heard nothing
+            SpeechStub.heard = "আজ রাসেল বিক্রি চুরাশি হাজার"
+            self.c.put("/ai/settings", headers=self.h, json={"ai_mode": "aggregates"})
+            n = len(SpeechStub.received)
+            self.assertEqual(self.c.post("/chat/read", headers=self.sub, files=ogg).status_code, 403)
+            self.assertEqual(len(SpeechStub.received), n)                       # no transcription when the reader is off
 
 
 if __name__ == "__main__":

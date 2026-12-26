@@ -26,5 +26,15 @@ services:
     environment:
       XDG_CACHE_HOME: /tmp          # fontconfig cache on the writable tmpfs
 
+  speech:
+    build:
+      context: ./speech            # Whisper speech-to-text; the model is downloaded once, at build time
+      args: { WHISPER_MODEL: "${WHISPER_MODEL:-medium}" }
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5006:5006"      # local only; the API calls it, browsers never do
+    read_only: true
+    tmpfs: [/tmp]
+
 volumes:
   mis_pgdata:

@@ -5,12 +5,17 @@
 2. /chat/submit - the sender has checked (and maybe corrected) the draft. It becomes a normal submission
                   (channel 'chat'): same storage, validation, versions, audit and approval as an upload.
 AI never writes data on its own: only what the sender confirms is saved. Needs the company's AI mode 'content'.
+Voice: the recording goes to our own Whisper service (SPEECH_URL, docker service "speech"), never outside; its text
+then goes through the same reader. Photos and recordings are kept as evidence (their sha256 travel as "photos").
 """
 import csv
 import datetime as dt
 import io
 import json
+import os
 import re
+
+import httpx
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -32,6 +37,33 @@ MAX_ROWS = 200
 SKU_HINTS = 300  # product list sent so the AI can turn "Radhuni holud 200g" into a code
 PHOTO_KINDS = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
 SHA = re.compile(r"^[0-9a-f]{64}$")
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+
+
+def _audio_ok(data: bytes) -> bool:
+    """webm, ogg/opus (WhatsApp voice notes), wav, mp3, m4a."""
+    return (data.startswith((b"\x1aE\xdf\xa3", b"OggS", b"ID3", b"\xff\xfb", b"\xff\xf3"))
+            or (data[:4] == b"RIFF" and data[8:12] == b"WAVE") or data[4:8] == b"ftyp")
+
+
+def transcribe(data: bytes) -> str:
+    url = os.environ.get("SPEECH_URL")
+    if not url:
+        raise HTTPException(503, "Voice is not set up on this server")
+    try:
+        r = httpx.post(f"{url.rstrip('/')}/transcribe", content=data, timeout=300)
+    except httpx.HTTPError as e:
+        raise HTTPException(503, f"Speech service not reachable: {e}") from e
+    if r.status_code != 200:
+        try:
+            reason = r.json().get("error", r.status_code)
+        except ValueError:
+            reason = r.status_code
+        raise HTTPException(422 if r.status_code in (413, 422) else 502, f"Could not read the recording: {reason}")
+    text = r.json()["text"].strip()
+    if not text:
+        raise HTTPException(422, "Nothing could be heard in the recording")
+    return text
 
 
 def _branch(user: User, branch_id: str | None) -> str:
@@ -106,12 +138,13 @@ def _unseen_numbers(rt: dict, rows: list[dict], text: str) -> list[dict]:
 @router.get("/enabled")
 def enabled(user: User = Depends(require("submitter", *STAFF))):
     with tx(user.tenant_id, user.id) as cur:
-        return {"enabled": server_enabled() and tenant_mode(cur) == "content"}
+        return {"enabled": server_enabled() and tenant_mode(cur) == "content", "voice": bool(os.environ.get("SPEECH_URL"))}
 
 
 @router.post("/read")
-async def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[UploadFile] = File(default=[]),
-               user: User = Depends(require("submitter", *STAFF))):
+def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[UploadFile] = File(default=[]),
+         audio: UploadFile | None = File(None), user: User = Depends(require("submitter", *STAFF))):
+    # plain def: FastAPI runs it in a worker thread, so the slow AI and speech calls don't block other requests
     text = text.strip()
     if len(text) > MAX_TEXT:
         raise HTTPException(422, f"Message is longer than {MAX_TEXT} characters")
@@ -119,13 +152,24 @@ async def read(text: str = Form(""), branch_id: str | None = Form(None), photos:
         raise HTTPException(422, f"At most {MAX_PHOTOS} photos at a time")
     images = []
     for p in photos:
-        data = await p.read(MAX_PHOTO_BYTES + 1)
+        data = p.file.read(MAX_PHOTO_BYTES + 1)
         if len(data) > MAX_PHOTO_BYTES:
             raise HTTPException(422, "A photo is larger than 5 MB")
         images.append((_photo_kind(data), data))
-    if not text and not images:
+    recording = audio.file.read(MAX_AUDIO_BYTES + 1) if audio else b""
+    if len(recording) > MAX_AUDIO_BYTES:
+        raise HTTPException(422, "The recording is larger than 10 MB")
+    if recording and not _audio_ok(recording):
+        raise HTTPException(422, "Unsupported recording format")
+    if not text and not images and not recording:
         raise HTTPException(422, "Write a message or add a photo")
     branch = _branch(user, branch_id)
+    heard = ""
+    if recording:
+        with tx(user.tenant_id, user.id) as cur:
+            require_ai(cur, "content")  # don't spend a minute of CPU on a recording the reader may not use
+        heard = transcribe(recording)  # outside any transaction: it can take a while
+        text = f"{text}\n{heard}".strip()
     with tx(user.tenant_id, user.id) as cur:
         require_ai(cur, "content")
         # shortcut: "today" is Bangladesh time; read report_types.timezone if a company ever runs elsewhere
@@ -173,12 +217,14 @@ async def read(text: str = Form(""), branch_id: str | None = Form(None), photos:
                 schema, images, max_tokens=8000)
         except AiFailed as e:
             raise HTTPException(502, str(e))
-        photo_shas = [store(user.tenant_id, data) for _, data in images]
+        photo_shas = [store(user.tenant_id, data) for _, data in images] + \
+            ([store(user.tenant_id, recording)] if recording else [])
         audit.record(cur, user.tenant_id, user.id, "chat.read", f"branch:{b['code']}",
                      {"report_type": out["report_type"], "rows": len(out["rows"]), "photos": photo_shas})
         rt = next((t for t in types if t["code"] == out["report_type"]), None)
         if not rt:
-            return {"report_type": None, "question": out["question"] or "Which report is this?", "photos": photo_shas}
+            return {"report_type": None, "question": out["question"] or "Which report is this?", "photos": photo_shas,
+                    "heard": heard}
         cur.execute("SELECT key_fields, rules FROM report_types WHERE code = %s", (rt["code"],))
         rt.update(cur.fetchone())
         names = {f["name"] for f in rt["fields"]}
@@ -190,8 +236,9 @@ async def read(text: str = Form(""), branch_id: str | None = Form(None), photos:
             day = b["today"]
         return {"report_type": rt["code"], "report_name": rt["name"], "business_date": str(day),
                 "fields": rt["fields"], "rows": rows, "issues": _check(rt, rows, cur) if rows else [],
-                "check": [] if images else _unseen_numbers(rt, rows, text) if text else [],
-                "from_photo": bool(images), "question": out["question"], "photos": photo_shas}
+                "check": [] if images or recording else _unseen_numbers(rt, rows, text) if text else [],
+                "from_photo": bool(images), "from_voice": bool(recording), "heard": heard,
+                "question": out["question"], "photos": photo_shas}
 
 
 class SubmitIn(BaseModel):

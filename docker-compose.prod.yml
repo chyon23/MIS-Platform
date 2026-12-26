@@ -59,6 +59,14 @@ services:
     environment:
       XDG_CACHE_HOME: /tmp
 
+  speech:                             # Whisper speech-to-text for voice reports; audio never leaves the server
+    build:
+      context: ./speech
+      args: { WHISPER_MODEL: "${WHISPER_MODEL:-medium}" }
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+
   web:                                # the only service reachable from outside
     build: ./frontend
     restart: unless-stopped
