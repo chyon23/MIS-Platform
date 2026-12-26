@@ -48,18 +48,32 @@ def progress(user: User = Depends(require(*STAFF))):
         mapped = n("""SELECT count(DISTINCT (m.branch_id, m.report_type_id)) AS n FROM mappings m
                         JOIN report_types rt ON rt.id = m.report_type_id JOIN branches b ON b.id = m.branch_id
                        WHERE rt.expected_branches IS NULL OR b.id = ANY(rt.expected_branches)""")
+        # the pairs still without a format, so the guide can say which branch and report are left
+        cur.execute("""SELECT b.code, rt.name FROM report_types rt JOIN branches b
+                         ON rt.expected_branches IS NULL OR b.id = ANY(rt.expected_branches)
+                       WHERE jsonb_array_length(rt.fields) > 0
+                         AND NOT EXISTS (SELECT 1 FROM mappings m WHERE m.branch_id = b.id AND m.report_type_id = rt.id)
+                       ORDER BY rt.name, b.code LIMIT 20""")
+        missing = [f"{r['code']} · {r['name']}" for r in cur.fetchall()]
+        uses_skus = n("SELECT count(*) AS n FROM report_types WHERE fields @> '[{\"lookup\": \"sku\"}]'::jsonb")
+        uses_targets = n("SELECT count(*) AS n FROM kpis WHERE agg = 'achievement'")
+        types = n("SELECT count(*) AS n FROM report_types WHERE jsonb_array_length(fields) > 0")
+        masters = 0 if not types else (n("SELECT count(*) AS n FROM skus WHERE active") > 0 or not uses_skus) + \
+            (n("SELECT count(*) AS n FROM targets") > 0 or not uses_targets)
         steps = [
             ("branches", branches, 1),
-            ("report_types", n("SELECT count(*) AS n FROM report_types WHERE jsonb_array_length(fields) > 0"), 1),
+            ("report_types", types, 1),
             ("senders", n("SELECT count(*) AS n FROM users WHERE role = 'submitter' AND is_active"), 1),
             ("formats", mapped, max(expected, 1)),
+            ("masters", masters, 2),  # product list and targets, when the reports and KPIs use them
             ("first_file", n("SELECT count(*) AS n FROM submissions WHERE processing = 'accepted'"), 1),
             ("approver", n("SELECT count(*) AS n FROM users WHERE role IN ('approver', 'admin') AND is_active"
                            " AND totp_secret IS NOT NULL AND id <> %s", user.id), 1),  # someone other than you
             ("recipients", n("SELECT count(DISTINCT report_type_id) AS n FROM report_recipients"), 1),
             ("schedule", n("SELECT count(*) AS n FROM report_schedules WHERE active"), 1),
         ]
-    return [{"key": k, "have": have, "need": need, "done": have >= need} for k, have, need in steps]
+    return [{"key": k, "have": have, "need": need, "done": have >= need, **({"missing": missing} if k == "formats" else {})}
+            for k, have, need in steps]
 
 
 @router.get("/{kind}/template")

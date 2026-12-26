@@ -100,7 +100,7 @@ export default function App() {
           : tab === "kpi" ? <Kpi me={me} reportTypes={reportTypes} />
           : tab === "ask" && aiOn ? <Ask />
           : tab === "audit" && me.role === "admin" ? <Audit />
-          : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} />
+          : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} onGoto={setTab} />
           : <StatusBoard me={me} reportTypes={reportTypes} />}
       </>
     );

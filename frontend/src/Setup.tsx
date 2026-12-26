@@ -508,32 +508,74 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
   );
 }
 
-interface Step { key: string; have: number; need: number; done: boolean }
-const STEP_TAB: Record<string, string> = { branches: "tabSetup", report_types: "tabSetup", senders: "tabSetup", formats: "tabUpload",
-  first_file: "tabUpload", approver: "tabSetup", recipients: "tabReports", schedule: "tabReports" };
+interface Step { key: string; have: number; need: number; done: boolean; missing?: string[] }
+type Goto = (tab: "upload" | "masters" | "reports") => void;
+// the order a new company is set up in; each step shows the setup section it needs
+const WIZARD = ["report_types", "branches", "senders", "masters", "formats", "first_file", "approver", "recipients", "schedule"];
 
-function GettingStarted({ version }: { version: number }) {
+/** Step-by-step setup for a new company. Each step reuses the normal setup section and ticks itself off from
+ * the progress check, so the guide never disagrees with the full settings page. */
+function Wizard({ me, version, onTypesChanged, onChanged, onGoto }: {
+  me: Me; version: number; onTypesChanged: () => void; onChanged: () => void; onGoto: Goto;
+}) {
   const t = useT();
   const [steps, setSteps] = useState<Step[]>([]);
-  useEffect(() => { api<Step[]>("/setup/progress").then(setSteps); }, [version]);
-  const done = steps.filter((s) => s.done).length;
-  if (!steps.length) return null;
+  const [at, setAt] = useState<number | null>(null);
+  useEffect(() => {
+    api<Step[]>("/setup/progress").then((all) => {
+      const ordered = WIZARD.map((k) => all.find((x) => x.key === k)).filter((x): x is Step => !!x);
+      setSteps(ordered);
+      setAt((a) => a ?? Math.max(0, ordered.findIndex((x) => !x.done)));
+    });
+  }, [version]);
+  if (!steps.length || at === null) return null;
+  const step = steps[at];
+  const done = steps.filter((x) => x.done).length;
+  const label = (k: string) => t[`step_${k}` as keyof typeof t] as string;
+  const go = (tab: "upload" | "masters" | "reports", text: string) =>
+    <button type="button" onClick={() => onGoto(tab)}>{text}</button>;
+  const adminOnly = <p className="msg late">{t.wizAdminOnly}</p>;
+  const body: Record<string, JSX.Element> = {
+    report_types: <BusinessModels onTypesChanged={onTypesChanged} />,
+    branches: <><BulkImport me={me} only="branches" onDone={onChanged} /><Branches key={`b${version}`} /></>,
+    senders: me.role === "admin" ? <><BulkImport me={me} only="users" onDone={onChanged} /><Users key={`u${version}`} me={me} /></> : adminOnly,
+    masters: <p>{go("masters", t.wizGoMasters)}</p>,
+    formats: <>
+      {!!step.missing?.length && <><p>{t.wizMissing}</p><ul>{step.missing.map((m) => <li key={m}>{m}</li>)}</ul></>}
+      <p>{go("upload", t.wizGoUpload)}</p></>,
+    first_file: <p>{go("upload", t.wizGoUpload)}</p>,
+    approver: me.role === "admin" ? <Users key={`a${version}`} me={me} /> : adminOnly,
+    recipients: <p>{go("reports", t.wizGoReports)}</p>,
+    schedule: <p>{go("reports", t.wizGoReports)}</p>,
+  };
   return (
-    <section className="card">
-      <details open={done < steps.length}>
-        <summary><h2 className="inline">{t.startTitle} <small className="muted">({done}/{steps.length})</small></h2></summary>
-        <ol className="checklist">
-          {steps.map((s) => (
-            <li key={s.key} className={s.done ? "done" : ""}>
-              <span aria-hidden="true">{s.done ? "✓" : "○"}</span>{" "}
-              <b>{t[`step_${s.key}` as keyof typeof t] as string}</b>{" "}
-              {s.key === "formats" && <small className="muted">({s.have}/{s.need})</small>}
-              <br /><small className="muted">{t[`stepHelp_${s.key}` as keyof typeof t] as string} · {t[STEP_TAB[s.key] as keyof typeof t] as string}</small>
+    <div className="stack">
+      <section className="card">
+        <h2>{t.wizTitle} <small className="muted">({done}/{steps.length})</small></h2>
+        <ol className="wizard-steps">
+          {steps.map((x, i) => (
+            <li key={x.key} className={`${x.done ? "done" : ""}${i === at ? " current" : ""}`}>
+              <button type="button" className="link" aria-current={i === at ? "step" : undefined} onClick={() => setAt(i)}>
+                <span aria-hidden="true">{x.done ? "✓" : i + 1}</span> {label(x.key)}
+              </button>
             </li>
           ))}
         </ol>
-      </details>
-    </section>
+        {done === steps.length && <p className="msg ok" role="status">{t.wizAllDone}</p>}
+      </section>
+      <section className="card">
+        <p className="muted">{t.wizStep.replace("{n}", String(at + 1)).replace("{total}", String(steps.length))}</p>
+        <h2>{step.done ? "✓ " : ""}{label(step.key)}
+          {step.key === "formats" && <small className="muted"> ({step.have}/{step.need})</small>}</h2>
+        <p>{t[`stepHelp_${step.key}` as keyof typeof t] as string}</p>
+        <p className="muted">{t[`wizHow_${step.key}` as keyof typeof t] as string}</p>
+        <div className="row">
+          <button type="button" className="secondary" disabled={at === 0} onClick={() => setAt(at - 1)}>{t.wizBack}</button>
+          <button type="button" disabled={at === steps.length - 1} onClick={() => setAt(at + 1)}>{t.wizNext}</button>
+        </div>
+      </section>
+      {body[step.key]}
+    </div>
   );
 }
 
@@ -542,9 +584,9 @@ interface ImportResult {
   updated?: number; skipped?: string[];
 }
 
-function BulkImport({ me, onDone }: { me: Me; onDone: () => void }) {
+function BulkImport({ me, onDone, only }: { me: Me; onDone: () => void; only?: "branches" | "users" }) {
   const t = useT();
-  const [kind, setKind] = useState<"branches" | "users">("branches");
+  const [kind, setKind] = useState<"branches" | "users">(only ?? "branches");
   const [file, setFile] = useState<File | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState("");
@@ -576,12 +618,12 @@ function BulkImport({ me, onDone }: { me: Me; onDone: () => void }) {
       <h2>{t.importTitle}</h2>
       <p className="muted">{t.importHelp}</p>
       <form className="row" onSubmit={send}>
-        <label>{t.importWhat}
+        {!only && <label>{t.importWhat}
           <select value={kind} onChange={(e) => { setKind(e.target.value as "branches" | "users"); setResult(null); }}>
             <option value="branches">{t.branches}</option>
             {me.role === "admin" && <option value="users">{t.users}</option>}
           </select>
-        </label>
+        </label>}
         <label>{t.file}<input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></label>
         <button disabled={!file}>{t.upload}</button>
         <button type="button" className="secondary" onClick={() => download(`/setup/${kind}/template`, `${kind}_template.xlsx`)}>
@@ -839,12 +881,28 @@ function AiSettings() {
   );
 }
 
-export function Setup({ me, onReportTypesChanged }: { me: Me; onReportTypesChanged: () => void }) {
+export function Setup({ me, onReportTypesChanged, onGoto }: { me: Me; onReportTypesChanged: () => void; onGoto: Goto }) {
+  const t = useT();
   const [typesVersion, setTypesVersion] = useState(0);  // remounts the sections that list report types
   const typesChanged = () => { setTypesVersion((v) => v + 1); onReportTypesChanged(); };
+  const [guide, setGuide] = useState<boolean | null>(null);  // the guide first while a step is still open
+  useEffect(() => { api<Step[]>("/setup/progress").then((all) => setGuide((g) => g ?? all.some((x) => !x.done))); }, []);
+  if (guide === null) return null;
+  const toggle = (
+    <div className="row">
+      <button type="button" className={guide ? "" : "secondary"} onClick={() => setGuide(true)}>{t.wizGuide}</button>
+      <button type="button" className={guide ? "secondary" : ""} onClick={() => setGuide(false)}>{t.wizAll}</button>
+    </div>
+  );
+  if (guide) return (
+    <div className="stack">{toggle}
+      <Wizard me={me} version={typesVersion} onTypesChanged={typesChanged} onChanged={() => setTypesVersion((v) => v + 1)}
+              onGoto={onGoto} />
+    </div>
+  );
   return (
     <div className="stack">
-      <GettingStarted version={typesVersion} />
+      {toggle}
       <BulkImport me={me} onDone={() => setTypesVersion((v) => v + 1)} />
       <BusinessModels onTypesChanged={typesChanged} />
       <ReportTypes key={`rt${typesVersion}`} onChanged={onReportTypesChanged} />

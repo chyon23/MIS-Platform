@@ -41,7 +41,7 @@ class Onboarding(unittest.TestCase):
 
     def test_1_empty_company(self):
         s = self.steps()
-        self.assertEqual(list(s), ["branches", "report_types", "senders", "formats", "first_file", "approver",
+        self.assertEqual(list(s), ["branches", "report_types", "senders", "formats", "masters", "first_file", "approver",
                                    "recipients", "schedule"])
         self.assertFalse(any(x["done"] for x in s.values()))
 
@@ -85,6 +85,16 @@ class Onboarding(unittest.TestCase):
         self.assertEqual(self.upload("users", "Email,Role\na@nw.test,viewer\n", mis).status_code, 403)
         self.assertEqual(self.upload("branches", "Branch code,Branch name\nB3,Gulshan\n", mis).json()["saved"], True)
         self.assertEqual(self.c.get("/setup/users/template", headers=mis).status_code, 200)
+
+    def test_5_model_masters_and_missing_formats(self):
+        self.assertEqual(self.c.post("/models/distributor", headers=self.h).status_code, 200)
+        s = self.steps()
+        self.assertEqual((s["masters"]["have"], s["masters"]["need"]), (0, 2))  # products and targets are used
+        self.assertIn("B1 · DSR daily sales", s["formats"]["missing"])        # the guide names what is left
+        self.c.post("/masters/skus/upload", headers=self.h, files={"file": ("s.csv", b"Code,Name\nS100,Soap\n")})
+        self.c.post("/masters/targets/upload", headers=self.h,
+                    files={"file": ("t.csv", b"Branch code,Month,Target amount\nB1,2026-12,1000\n")})
+        self.assertTrue(self.steps()["masters"]["done"])
 
 
 if __name__ == "__main__":

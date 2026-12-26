@@ -312,3 +312,9 @@ tr.missing td, tr.rejected td { background: #fcf1ea; }
 .chat-draft input.check { background: var(--late-bg); border-color: var(--late); }
 .chat-draft input.failed { background: var(--missing-bg); border-color: var(--missing); }
 .chat-draft td input { min-width: 6rem; }
+
+/* setup guide: the steps in a row, the current one in the accent, done ones ticked */
+.wizard-steps { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; list-style: none; padding: 0; margin: 0.5rem 0 0; }
+.wizard-steps button { text-decoration: none; color: var(--ink); }
+.wizard-steps li.done button { color: var(--on_time); }
+.wizard-steps li.current button { color: var(--orange); font-weight: 700; text-decoration: underline; }
