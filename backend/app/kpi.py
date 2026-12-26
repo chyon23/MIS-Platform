@@ -50,8 +50,11 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
         total = flash["total"]["achievement_pct"]
         if not any(r["day_status"] == "accepted" for r in flash["rows"]):
             total = None  # no accepted file that day: a gap, not a 0% day
+        t = flash["total"]
         return {"branches": branches, "total": Decimal(total) if total else None,
-                "status": {r["branch_code"]: r["day_status"] for r in flash["rows"]}}
+                "status": {r["branch_code"]: r["day_status"] for r in flash["rows"]},
+                "pacing": {"projected": t["projected"], "target": t["target"], "need_per_day": t["need_per_day"],
+                           "days_left": flash["days_in_month"] - flash["days_elapsed"]} if total else None}
 
     rows, status = _accepted_rows(cur, kpi["report_type"], business_date)
 

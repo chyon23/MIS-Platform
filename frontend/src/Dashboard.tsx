@@ -192,6 +192,49 @@ function Ranking({ days }: { days: number }) {
   );
 }
 
+interface PersonRow {
+  rank: number; branch: string; name: string; days: number; amount: string; strike_rate: number | null;
+  lines_per_call: number | null; last_day: string | null; signal: { direction: "high" | "low"; usual: string } | null;
+}
+
+/** DSR leaderboard: sales over the period, strike rate, lines per call, and a flag when the last day is unusual. */
+function People({ end, days }: { end: string; days: number }) {
+  const t = useT();
+  const [data, setData] = useState<{ report_name?: string; people: PersonRow[] } | null>(null);
+  useEffect(() => {
+    api<{ report_name?: string; people: PersonRow[] }>(`/ranking/people?end=${end}&days=${Math.min(days, 92)}`)
+      .then(setData).catch(() => setData(null));
+  }, [end, days]);
+  if (!data || data.people.length === 0) return null;
+  return (
+    <section className="card">
+      <h2>{t.peopleTitle} <small className="muted">· {data.report_name} · {t.lastDays.replace("{n}", String(days))}</small></h2>
+      <p className="muted">{t.peopleHelp}</p>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr><th>#</th><th>{t.peopleName}</th><th className="num">{t.peopleSales}</th><th className="num">{t.peopleDays}</th>
+              <th className="num">{t.peopleStrike}</th><th className="num">{t.peopleLpc}</th><th className="num">{t.peopleLast}</th></tr>
+          </thead>
+          <tbody>
+            {data.people.map((p) => (
+              <tr key={`${p.branch}-${p.name}`}>
+                <td>{p.rank}</td><td>{p.name} <small className="muted">{p.branch}</small></td>
+                <td className="num"><b>{fmt(Number(p.amount), "Tk")}</b></td><td className="num">{p.days}</td>
+                <td className="num">{p.strike_rate === null ? "–" : `${p.strike_rate}%`}</td>
+                <td className="num">{p.lines_per_call ?? "–"}</td>
+                <td className="num">{p.last_day === null ? "–" : fmt(Number(p.last_day), null)}
+                  {p.signal && <span className="badge signal" title={`${t.usual} ${fmt(Number(p.signal.usual), null)}`}>
+                    {p.signal.direction === "high" ? "↑" : "↓"} {t[`signal_${p.signal.direction}`]}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 export function Dashboard() {
   const t = useT();
   const [end, setEnd] = useState(today());
@@ -244,6 +287,7 @@ export function Dashboard() {
       )}
       {selected && <Detail key={`${selected.code}-${end}-${days}`} k={selected} />}
       <Ranking days={days} />
+      <People end={end} days={days} />
     </div>
   );
 }

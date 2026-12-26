@@ -129,7 +129,7 @@ class ChatReport(unittest.TestCase):
 
     def test_unknown_and_bad_input(self):
         self.fake.answer({"report_type": "unknown", "business_date": "", "rows": [], "question": "কোন রিপোর্ট?"})
-        self.assertEqual(self.read("hello").json(), {"report_type": None, "question": "কোন রিপোর্ট?", "photos": [], "heard": ""})
+        self.assertEqual(self.read("hello").json(), {"report_type": None, "question": "কোন রিপোর্ট?", "photos": [], "heard": "", "sent_before": None})
         self.assertEqual(self.read(photos=[b"GIF89a.."]).status_code, 422)
         self.assertEqual(self.read().status_code, 422)
         r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": "dsr_sales", "business_date": DAY,
@@ -189,6 +189,23 @@ class ChatReport(unittest.TestCase):
             n = len(SpeechStub.received)
             self.assertEqual(self.c.post("/chat/read", headers=self.sub, files=ogg).status_code, 403)
             self.assertEqual(len(SpeechStub.received), n)                       # no transcription when the reader is off
+
+    def test_unclear_cells_and_repeat_photo(self):
+        photo = b"\x89PNG\r\n\x1a\n" + b"repeat-me" * 8
+        draft = {"report_type": "dsr_sales", "business_date": DAY, "question": "",
+                 "rows": [{"cells": [{"field": "dsr", "value": "Rubel", "unclear": False},
+                                     {"field": "amount", "value": "7300", "unclear": True}]}]}
+        self.fake.answer(draft)
+        d = self.read(photos=[photo]).json()
+        self.assertEqual((d["check"], d["sent_before"]), ([{"row": 1, "field": "amount"}], None))  # only what was hard to read
+        schema = self.fake.requests[-1]["output_config"]["format"]["schema"]
+        self.assertIn("unclear", schema["properties"]["rows"]["items"]["properties"]["cells"]["items"]["required"])
+        r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": "dsr_sales", "business_date": "2026-12-08",
+                                                                "rows": d["rows"], "photos": d["photos"]})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.fake.answer(draft)
+        again = self.read(photos=[photo]).json()
+        self.assertIsNotNone(again["sent_before"])  # the same picture, byte for byte, was confirmed before
 
 
 if __name__ == "__main__":

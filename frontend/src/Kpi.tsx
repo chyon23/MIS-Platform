@@ -6,6 +6,7 @@ type Agg = "sum" | "count" | "avg" | "achievement" | "ratio" | "per" | "distinct
 interface KpiValue {
   code: string; version: number; name: string; unit: string | null; agg: Agg; total: string | null;
   total_alert: "warn" | "critical" | null;
+  pacing?: { projected: string | null; target: string | null; need_per_day: string | null; days_left: number } | null;
   branches: {
     branch_code: string; value: string | null; status: "accepted" | "missing" | "not_accepted"; alert: "warn" | "critical" | null;
     anomaly: { direction: "high" | "low"; z: string; usual: string; basis: "same_weekday" | "recent_days"; points: number } | null;
@@ -203,6 +204,13 @@ export function Kpi({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) 
               {fmt(k.total, k.unit)}{" "}
               {k.total_alert && <span className={`badge ${ALERT_TONE[k.total_alert]}`}>{t[`sev_${k.total_alert}`]}</span>}
             </p>
+            {k.pacing?.projected && (() => { const tk = (v: string | null) => fmt(v === null ? null : String(Math.round(Number(v))), "Tk"); return (
+              <p className="muted">
+                {t.paceProjected} <b>{tk(k.pacing.projected)}</b>
+                {k.pacing.target && <> · {t.paceTarget} {tk(k.pacing.target)}</>}
+                {k.pacing.need_per_day && k.pacing.days_left > 0 && <> · {t.paceNeed} <b>{tk(k.pacing.need_per_day)}</b> ({k.pacing.days_left} {t.paceDaysLeft})</>}
+              </p>
+            ); })()}
             <table>
               <tbody>
                 {k.branches.map((b) => (

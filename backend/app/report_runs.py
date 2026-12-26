@@ -25,6 +25,7 @@ from .whatsapp import PHONE, WhatsAppError, send_document
 from .portal import STAFF, as_uuid
 from .reports import RendererUnavailable, flash_html, flash_xlsx, render_pdf, sales_flash
 from .stock_report import stock_html, stock_position, stock_xlsx
+from .monthly_pack import monthly_pack, pack_html, pack_xlsx
 from .summary_report import daily_summary, summary_html, summary_xlsx
 
 router = APIRouter(prefix="/reports")
@@ -50,6 +51,7 @@ def _run(cur, run_id: str, lock: bool = False) -> dict:
 
 
 DIFF_FIELDS = {"sales_flash": ("day_status", "today", "mtd", "achievement_pct"),
+               "monthly_pack": ("mtd", "days_reported", "achievement_pct", "projected"),
                "stock_position": ("day_status", "qty", "value", "low", "zero", "negative")}
 
 
@@ -73,13 +75,14 @@ TEMPLATES = {  # template -> (calculate, excel, html)
     "stock_position": (lambda cur, b: stock_position(cur, b.report_type, b.business_date, b.sku_field, b.qty_field),
                        stock_xlsx, stock_html),
     "daily_summary": (lambda cur, b: daily_summary(cur, b.report_type, b.business_date), summary_xlsx, summary_html),
+    "monthly_pack": (lambda cur, b: monthly_pack(cur, b.report_type, b.business_date, b.amount_field), pack_xlsx, pack_html),
 }
 
 
 class GenerateIn(BaseModel):
     report_type: str
     business_date: dt.date
-    template: Literal["sales_flash", "stock_position", "daily_summary"] = "sales_flash"
+    template: Literal["sales_flash", "stock_position", "daily_summary", "monthly_pack"] = "sales_flash"
     amount_field: str = "amount"
     sku_field: str = "sku"
     qty_field: str = "qty"
@@ -288,7 +291,7 @@ def set_recipients(report_type: str, body: RecipientsIn, user: User = Depends(re
 
 class ScheduleIn(BaseModel):
     report_type: str
-    template: Literal["sales_flash", "stock_position", "daily_summary"] = "sales_flash"
+    template: Literal["sales_flash", "stock_position", "daily_summary", "monthly_pack"] = "sales_flash"
     run_at: dt.time
     day_offset: Literal[0, 1] = 0  # 0: today's report, 1: yesterday's (for early-morning runs)
     amount_field: str = "amount"

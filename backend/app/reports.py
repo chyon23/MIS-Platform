@@ -22,6 +22,16 @@ def _money(x: Decimal | None) -> str | None:
     return None if x is None else str(x.quantize(CENT, ROUND_HALF_UP))
 
 
+def pace(mtd: Decimal, target: Decimal | None, day: int, days_in_month: int) -> tuple[Decimal | None, Decimal | None]:
+    """(month-end amount at the pace so far, amount needed per remaining day to reach the target).
+    shortcut: calendar days, so a weekly day off (Friday) counts as a selling day; use a working-day calendar if asked."""
+    projected = mtd * days_in_month / day
+    if target is None:
+        return projected, None
+    left = days_in_month - day
+    return projected, (max(target - mtd, Decimal(0)) / left if left else None)
+
+
 def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str = "amount") -> dict:
     cur.execute("SELECT id, name, fields FROM report_types WHERE code = %s", (report_type,))
     rt = cur.fetchone()
@@ -66,6 +76,7 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
         target = targets.get(b["id"])
         mtd_target = (target * business_date.day / days_in_month) if target is not None else None
         achievement = (mtd / mtd_target * 100).quantize(TENTH, ROUND_HALF_UP) if mtd_target else None
+        projected, need = pace(mtd, target, business_date.day, days_in_month)
         sum_mtd += mtd
         if target is not None:
             sum_target += target
@@ -73,15 +84,18 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
         rows.append({"branch_code": b["code"], "branch_name": b["name"], "day_status": day_status,
                      "today": _money(day_amount), "mtd": _money(mtd), "days_reported": len(days),
                      "target": _money(target), "mtd_target": _money(mtd_target),
-                     "achievement_pct": None if achievement is None else str(achievement)})
+                     "achievement_pct": None if achievement is None else str(achievement),
+                     "projected": _money(projected), "need_per_day": _money(need)})
 
+    t_projected, t_need = pace(sum_mtd, sum_target if sum_mtd_target else None, business_date.day, days_in_month)
     total_ach = (sum_mtd / sum_mtd_target * 100).quantize(TENTH, ROUND_HALF_UP) if sum_mtd_target else None
     summary = {
         "title": f"{rt['name']} — flash report", "report_type": report_type, "business_date": business_date.isoformat(),
         "amount_field": amount_field, "days_elapsed": business_date.day, "days_in_month": days_in_month,
         "branches_reported": reported, "branches_total": len(branches), "rows": rows,
         "total": {"today": _money(sum_today), "mtd": _money(sum_mtd), "target": _money(sum_target),
-                  "mtd_target": _money(sum_mtd_target), "achievement_pct": None if total_ach is None else str(total_ach)},
+                  "mtd_target": _money(sum_mtd_target), "achievement_pct": None if total_ach is None else str(total_ach),
+                  "projected": _money(t_projected), "need_per_day": _money(t_need)},
         "headline": (f"Today: {_money(sum_today)}   MTD: {_money(sum_mtd)}   "
                      f"Achievement: {'—' if total_ach is None else total_ach}%"),
     }
@@ -123,7 +137,7 @@ def flash_xlsx(summary: dict, inputs: list, version: int, generated_at: dt.datet
                           f"{generated_at:%Y-%m-%d %H:%M} UTC")
     ws.write_string(2, 0, f"Branches reported today: {summary['branches_reported']} of {summary['branches_total']}", bold)
     headers = ["Branch code", "Branch", "Today", "MTD actual", "Days reported", "Monthly target", "MTD target",
-               "Achievement %"]
+               "Achievement %", "Month-end at this pace", "Needed per day to reach target"]
     ws.write_row(4, 0, headers, head)
     r = 5
     for row in summary["rows"]:
@@ -138,6 +152,8 @@ def flash_xlsx(summary: dict, inputs: list, version: int, generated_at: dt.datet
         num(ws, r, 5, row["target"])
         num(ws, r, 6, row["mtd_target"])
         num(ws, r, 7, row["achievement_pct"], pct)
+        num(ws, r, 8, row.get("projected"))
+        num(ws, r, 9, row.get("need_per_day"))
         r += 1
     t = summary["total"]
     ws.write_string(r, 0, "TOTAL", head)
@@ -148,11 +164,14 @@ def flash_xlsx(summary: dict, inputs: list, version: int, generated_at: dt.datet
     num(ws, r, 5, t["target"], money_b)
     num(ws, r, 6, t["mtd_target"], money_b)
     num(ws, r, 7, t["achievement_pct"], pct)
+    num(ws, r, 8, t.get("projected"), money_b)
+    num(ws, r, 9, t.get("need_per_day"), money_b)
     ws.write_string(r + 2, 0, "MISSING = no file received; NOT ACCEPTED = file has errors or its format is not set up. "
-                              "Neither is counted as zero. MTD target = monthly target × days elapsed ÷ days in month.", note)
+                              "Neither is counted as zero. MTD target = monthly target × days elapsed ÷ days in month. "
+                              "Month-end at this pace = MTD ÷ days elapsed × days in month (calendar days).", note)
     ws.set_column(0, 0, 12)
     ws.set_column(1, 1, 24)
-    ws.set_column(2, 7, 15)
+    ws.set_column(2, 9, 15)
     ws.freeze_panes(5, 2)
 
     src = wb.add_worksheet("Sources")
@@ -211,7 +230,8 @@ def flash_html(summary: dict, inputs: list, version: int, generated_at: dt.datet
         ach = f'{e(r["achievement_pct"])}%' if r["achievement_pct"] else "—"
         rows.append(f'<tr><td>{e(r["branch_code"])}</td><td>{e(r["branch_name"])}</td>{today}'
                     f'<td class="n">{_fmt(r["mtd"])}</td><td class="n">{r["days_reported"]}</td>'
-                    f'<td class="n">{_fmt(r["target"])}</td><td class="n">{_fmt(r["mtd_target"])}</td><td class="n">{ach}</td></tr>')
+                    f'<td class="n">{_fmt(r["target"])}</td><td class="n">{_fmt(r["mtd_target"])}</td><td class="n">{ach}</td>'
+                    f'<td class="n">{_fmt(r.get("projected"))}</td><td class="n">{_fmt(r.get("need_per_day"))}</td></tr>')
     sources = "".join(
         f'<tr><td>{e(s["branch"] or "")}</td><td>{e(s["date"])}</td><td>{e(s["file"])}</td><td class="n">{s["rows"]}</td>'
         f'<td class="n">{s["mapping_version"] or "—"}</td><td class="hash">{e(s["sha256"])}</td></tr>' for s in inputs)
@@ -230,16 +250,19 @@ def flash_html(summary: dict, inputs: list, version: int, generated_at: dt.datet
   <div class="kpi">Month to date<b>{_fmt(t["mtd"])}</b></div>
   <div class="kpi">MTD target<b>{_fmt(t["mtd_target"])}</b></div>
   <div class="kpi">Achievement<b>{total_ach}</b></div>
+  <div class="kpi">Month-end at this pace<b>{_fmt(t.get("projected"))}</b></div>
 </div>
 <table>
 <thead><tr><th>Code</th><th>Branch</th><th class="n">Today</th><th class="n">MTD actual</th><th class="n">Days reported</th>
-<th class="n">Monthly target</th><th class="n">MTD target</th><th class="n">Achievement</th></tr></thead>
+<th class="n">Monthly target</th><th class="n">MTD target</th><th class="n">Achievement</th>
+<th class="n">Month-end at this pace</th><th class="n">Needed per day</th></tr></thead>
 <tbody>{"".join(rows)}
 <tr class="total"><td>TOTAL</td><td>{summary["branches_reported"]} of {summary["branches_total"]} branches today</td>
 <td class="n">{_fmt(t["today"])}</td><td class="n">{_fmt(t["mtd"])}</td><td></td><td class="n">{_fmt(t["target"])}</td>
-<td class="n">{_fmt(t["mtd_target"])}</td><td class="n">{total_ach}</td></tr></tbody></table>
+<td class="n">{_fmt(t["mtd_target"])}</td><td class="n">{total_ach}</td><td class="n">{_fmt(t.get("projected"))}</td>
+<td class="n">{_fmt(t.get("need_per_day"))}</td></tr></tbody></table>
 <p class="note">MISSING = no file received; NOT ACCEPTED = file has errors or its format is not set up. Neither is counted as zero.
-MTD target = monthly target × days elapsed ÷ days in month.</p>
+MTD target = monthly target × days elapsed ÷ days in month. Month-end at this pace = MTD ÷ days elapsed × days in month.</p>
 <h2>Sources</h2>
 <table class="src"><thead><tr><th>Branch</th><th>Date</th><th>File</th><th class="n">Rows</th><th class="n">Mapping</th><th>SHA-256</th></tr></thead>
 <tbody>{sources}</tbody></table>

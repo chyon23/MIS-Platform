@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS report_runs (
 
 ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS pdf_sha256 text;
 ALTER TABLE report_runs DROP CONSTRAINT IF EXISTS report_runs_template_check;
-ALTER TABLE report_runs ADD CONSTRAINT report_runs_template_check CHECK (template IN ('sales_flash','stock_position','daily_summary'));  -- NULL when no PDF renderer is configured
+ALTER TABLE report_runs ADD CONSTRAINT report_runs_template_check CHECK (template IN ('sales_flash','stock_position','daily_summary','monthly_pack'));  -- NULL when no PDF renderer is configured
 
 -- Who receives a report type's approved reports.
 CREATE TABLE IF NOT EXISTS report_recipients (

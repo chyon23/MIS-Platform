@@ -1,4 +1,5 @@
 """Turn a stored submission into standard rows: find the branch's mapping, parse, validate, record the outcome."""
+import datetime as dt
 import json
 
 from . import audit
@@ -37,6 +38,8 @@ def process(cur, tenant_id, submission_id, notify: bool = True) -> dict:
             records, issues, layout_ok = apply_mapping(rows, mapping["header_row"], mapping["columns"],
                                                        sub["fields"], sub["key_fields"], lookups, sub["rules"])
             if layout_ok:
+                issues += _seen_before(cur, sub, records)
+            if layout_ok:
                 outcome = "rejected" if any(i["severity"] == "block" for i in issues) else "accepted"
         except Unreadable:
             issues, outcome = [issue("unreadable")], "rejected"
@@ -53,6 +56,41 @@ def process(cur, tenant_id, submission_id, notify: bool = True) -> dict:
     if outcome == "rejected" and notify:
         _tell_branch(cur, sub, issues)
     return {"processing": outcome, "rows": len(records), "issues": issues}
+
+
+SEEN_WINDOW = dt.timedelta(days=90)
+
+
+def _seen_before(cur, sub, records) -> list[dict]:
+    """not_seen_before rules: a value (e.g. a memo number) that is already in another accepted file, of any branch,
+    within 90 days. The same branch and day is skipped: that is a corrected resubmission, not a duplicate."""
+    out = []
+    for rule in sub["rules"] or []:
+        if rule.get("type") != "not_seen_before":
+            continue
+        field = rule["fields"][0]
+        first_row = {}
+        for row, data in records:
+            if data.get(field) not in (None, ""):
+                first_row.setdefault(str(data[field]), row)
+        if not first_row:
+            continue
+        cur.execute("""
+            WITH latest AS (
+                SELECT DISTINCT ON (branch_id, business_date) id, branch_id, business_date, processing FROM submissions
+                 WHERE report_type_id = %(rt)s AND business_date BETWEEN %(lo)s AND %(hi)s
+                 ORDER BY branch_id, business_date, received_at DESC)
+            SELECT DISTINCT ON (r.data->>%(f)s) r.data->>%(f)s AS v, l.business_date, b.code
+              FROM latest l JOIN branches b ON b.id = l.branch_id JOIN submission_rows r ON r.submission_id = l.id
+             WHERE l.processing = 'accepted' AND NOT (l.branch_id = %(br)s AND l.business_date = %(d)s)
+               AND r.data->>%(f)s = ANY(%(vals)s)
+             ORDER BY r.data->>%(f)s, l.business_date""",
+                    {"rt": sub["report_type_id"], "lo": sub["business_date"] - SEEN_WINDOW,
+                     "hi": sub["business_date"] + SEEN_WINDOW, "f": field, "br": sub["branch_id"],
+                     "d": sub["business_date"], "vals": list(first_row)})
+        out += [issue("seen_before", first_row[r["v"]], field, r["v"], rule.get("severity", "warn"),
+                      date=str(r["business_date"]), branch=r["code"]) for r in cur.fetchall()]
+    return out
 
 
 def _tell_branch(cur, sub, issues) -> None:

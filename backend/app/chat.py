@@ -192,9 +192,10 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
                       "rows": {"type": "array", "items": {
                           "type": "object", "additionalProperties": False, "required": ["cells"],
                           "properties": {"cells": {"type": "array", "items": {
-                              "type": "object", "additionalProperties": False, "required": ["field", "value"],
+                              "type": "object", "additionalProperties": False, "required": ["field", "value", "unclear"],
                               "properties": {"field": {"type": "string", "enum": all_fields},
-                                             "value": {"type": "string"}}}}}}},
+                                             "value": {"type": "string"},
+                                             "unclear": {"type": "boolean"}}}}}}},
                       "question": {"type": "string"}}}
         context = json.dumps({
             "today": str(b["today"]), "sender_branch": {"code": b["code"], "name": b["name"]},
@@ -207,7 +208,8 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
                 "You turn a business report sent as a chat message and/or photos (often Bangla, Banglish or English,"
                 " sometimes handwritten) into rows for one of the listed report types. Rules: copy values exactly as"
                 " written; write numbers as plain digits (convert words like 'সোয়া লাখ' or '1.25 lakh' to 125000);"
-                " never guess a value that is not there: leave it out. A total written once for a whole memo goes on that"
+                " never guess a value that is not there: leave it out. Set unclear=true on a cell whose writing or sound you"
+                " could not read with certainty (smudged, crossed out, ambiguous digit, unclear word). A total written once for a whole memo goes on that"
                 " memo's first row (e.g. memo_total), never computed by you. For products use the code from the product"
                 " list when the match is clear, otherwise copy the name as written. business_date is YYYY-MM-DD"
                 " (resolve 'today'/'yesterday'/'আজ'/'গতকাল' from today's date; empty if not said). If the report"
@@ -219,16 +221,24 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
             raise HTTPException(502, str(e))
         photo_shas = [store(user.tenant_id, data) for _, data in images] + \
             ([store(user.tenant_id, recording)] if recording else [])
+        # the same picture or recording, byte for byte, already confirmed once: a re-sent memo
+        cur.execute("SELECT min(created_at)::date AS d FROM audit_log WHERE action = 'chat.submitted'"
+                    " AND details->'photos' ?| %s", (photo_shas,))
+        sent_before = cur.fetchone()["d"] if photo_shas else None
         audit.record(cur, user.tenant_id, user.id, "chat.read", f"branch:{b['code']}",
                      {"report_type": out["report_type"], "rows": len(out["rows"]), "photos": photo_shas})
         rt = next((t for t in types if t["code"] == out["report_type"]), None)
         if not rt:
             return {"report_type": None, "question": out["question"] or "Which report is this?", "photos": photo_shas,
-                    "heard": heard}
+                    "heard": heard, "sent_before": str(sent_before) if sent_before else None}
         cur.execute("SELECT key_fields, rules FROM report_types WHERE code = %s", (rt["code"],))
         rt.update(cur.fetchone())
         names = {f["name"] for f in rt["fields"]}
         rows = [{c["field"]: c["value"] for c in r["cells"] if c["field"] in names} for r in out["rows"]][:MAX_ROWS]
+        # cells to look at: what the reader marks unclear, plus (for typed text) numbers not written as digits.
+        # The reader's own "clear" is not trusted to hide anything: the checks still run on every cell.
+        unclear = [{"row": i + 1, "field": c["field"]} for i, r in enumerate(out["rows"][:MAX_ROWS])
+                   for c in r["cells"] if c.get("unclear") and c["field"] in names]
         _fill_line_numbers(rt, rows)
         try:
             day = dt.date.fromisoformat(out["business_date"]) if out["business_date"] else b["today"]
@@ -236,9 +246,11 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
             day = b["today"]
         return {"report_type": rt["code"], "report_name": rt["name"], "business_date": str(day),
                 "fields": rt["fields"], "rows": rows, "issues": _check(rt, rows, cur) if rows else [],
-                "check": [] if images or recording else _unseen_numbers(rt, rows, text) if text else [],
+                "check": unclear + ([] if images or recording or not text else
+                                    [c for c in _unseen_numbers(rt, rows, text) if c not in unclear]),
                 "from_photo": bool(images), "from_voice": bool(recording), "heard": heard,
-                "question": out["question"], "photos": photo_shas}
+                "question": out["question"], "photos": photo_shas,
+                "sent_before": str(sent_before) if sent_before else None}
 
 
 class SubmitIn(BaseModel):

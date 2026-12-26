@@ -71,7 +71,7 @@ a sign mix-up (qty -1, amount +140) breaks qty × price = amount and is flagged.
 |---|---|---|---|---|
 | `dsr_sales` DSR daily sales | each depot | 21:00 | dsr, route, visits, orders, lines, amount, returns | orders ≤ visits, orders ≤ lines (warn); duplicate dsr |
 | `collections` Daily collections | each depot | 21:00 | party, invoice_no, amount, mode | |
-| `order_memo` Shop order memos (optional, usually sent as a photo) | depots picked in Setup | 21:00 | memo_no, line_no, dsr, party, sku, qty, rate, amount, memo_total | qty × rate = amount (warn); a memo's lines add up to its written total (warn); SKU check (warn); duplicate memo + line |
+| `order_memo` Shop order memos (optional, usually sent as a photo) | depots picked in Setup | 21:00 | memo_no, line_no, dsr, party, sku, qty, rate, amount, memo_total | qty × rate = amount (warn); a memo's lines add up to its written total (warn); memo number already sent in the last 90 days (warn); SKU check (warn); duplicate memo + line |
 | `stock` Depot closing stock | each depot | 23:00 | sku, qty | duplicate sku |
 
 Masters: products, monthly targets. KPIs: sales, strike rate (orders ÷ visits %), lines per call (per), return %,

@@ -244,6 +244,7 @@ ISSUE_TEXT = {
         "product_mismatch": "does not match {factors} = {expected}", "lookup_empty": "{master} list is empty, not checked",
         "not_month": "is not a month (use 2027-01)",
         "group_total_mismatch": "lines of {group} add up to {expected}",
+        "seen_before": "was already sent on {date} ({branch})",
     },
     "bn": {
         "required": "খালি", "not_number": "সংখ্যা নয়", "not_integer": "পূর্ণসংখ্যা নয়",
@@ -255,6 +256,7 @@ ISSUE_TEXT = {
         "product_mismatch": "{factors} = {expected}-এর সাথে মেলে না", "lookup_empty": "{master} তালিকা খালি, যাচাই হয়নি",
         "not_month": "মাস নয় (2027-01 লিখুন)",
         "group_total_mismatch": "{group}-এর লাইনগুলোর যোগফল {expected}",
+        "seen_before": "আগেই পাঠানো হয়েছে, {date} ({branch})",
     },
 }
 

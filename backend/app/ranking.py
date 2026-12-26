@@ -5,14 +5,15 @@ and how many files were sent back. A branch is counted from the day it was added
 whichever is earlier), so a new branch is not marked missing for days before it existed.
 """
 import datetime as dt
-
 import re
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from . import audit
 from .db import tx
+from .kpi import HISTORY_DAYS, anomaly
 from .deps import EMAIL, User, require
 from .notify import send_email
 from .portal import STAFF, status_rows
@@ -69,6 +70,74 @@ def ranking(days: int = Query(30, ge=7, le=365), user: User = Depends(require(*S
         end = _today(cur)
         start = end - dt.timedelta(days=days - 1)
         return {"from": str(start), "to": str(end), "branches": branch_ranking(cur, start, end)}
+
+
+# ---------- people ranking (e.g. DSRs) ----------
+
+PERSON_FIELD = "dsr"  # a report type with this text field gets a per-person ranking (distributor model: DSR sales)
+
+
+def _plain(d: Decimal) -> str:
+    return format(d.normalize(), "f")  # 100, not 100.0 or 1E+2
+
+
+def people_ranking(cur, end: dt.date, days: int) -> dict | None:
+    """Per person (branch + name) over `days` ending `end`: sales, days reported, strike rate and lines per call
+    (when the report has visits / orders / lines), best sales first. The latest day is compared with the person's
+    own last 8 weeks (same robust test as the KPI signals). None when no report type has a person field."""
+    cur.execute("SELECT id, code, name, fields FROM report_types WHERE fields @> %s::jsonb ORDER BY code LIMIT 1",
+                (f'[{{"name": "{PERSON_FIELD}"}}]',))
+    rt = cur.fetchone()
+    if not rt:
+        return None
+    names = {f["name"] for f in rt["fields"]}
+    amount = "amount" if "amount" in names else None
+    start = end - dt.timedelta(days=days - 1)
+    cur.execute("""
+        WITH latest AS (
+            SELECT DISTINCT ON (s.branch_id, s.business_date) s.id, s.branch_id, s.business_date, s.processing
+              FROM submissions s WHERE s.report_type_id = %(rt)s AND s.business_date BETWEEN %(h)s AND %(e)s
+             ORDER BY s.branch_id, s.business_date, s.received_at DESC)
+        SELECT b.code, l.business_date AS d, r.data FROM latest l JOIN branches b ON b.id = l.branch_id
+          JOIN submission_rows r ON r.submission_id = l.id WHERE l.processing = 'accepted'""",
+                {"rt": rt["id"], "h": min(start, end - dt.timedelta(days=HISTORY_DAYS)), "e": end})
+    people: dict[tuple, dict] = {}
+    for row in cur.fetchall():
+        d, data = row["d"], row["data"]
+        who = str(data.get(PERSON_FIELD) or "").strip()
+        if not who:
+            continue
+        p = people.setdefault((row["code"], who), {"branch": row["code"], "name": who, "daily": {}, "days": 0,
+                                                   "amount": Decimal(0), "visits": 0, "orders": 0, "lines": 0})
+        value = Decimal(str(data.get(amount) or 0)) if amount else Decimal(0)
+        p["daily"][d] = p["daily"].get(d, Decimal(0)) + value
+        if d >= start:
+            p["days"] += 1
+            p["amount"] += value
+            for f in ("visits", "orders", "lines"):
+                p[f] += int(data.get(f) or 0)
+    out = []
+    for p in people.values():
+        if not p["days"]:
+            continue
+        last = p["daily"].get(end)
+        past = {d: v for d, v in p["daily"].items() if d < end}
+        out.append({"branch": p["branch"], "name": p["name"], "days": p["days"], "amount": _plain(p["amount"]),
+                    "strike_rate": round(100 * p["orders"] / p["visits"], 1) if p["visits"] else None,
+                    "lines_per_call": round(p["lines"] / p["orders"], 2) if p["orders"] else None,
+                    "last_day": None if last is None else _plain(last),
+                    "signal": anomaly(last, past, end) if last is not None else None})
+    out.sort(key=lambda r: (-Decimal(r["amount"]), r["branch"], r["name"]))
+    for i, r in enumerate(out, start=1):
+        r["rank"] = i
+    return {"report_type": rt["code"], "report_name": rt["name"], "from": str(start), "to": str(end), "people": out}
+
+
+@router.get("/ranking/people")
+def ranking_people(end: dt.date | None = None, days: int = Query(30, ge=7, le=92),
+                   user: User = Depends(require(*STAFF, "viewer", "approver"))):
+    with tx(user.tenant_id, user.id) as cur:
+        return people_ranking(cur, end or _today(cur), days) or {"people": []}
 
 
 # ---------- morning summary ----------

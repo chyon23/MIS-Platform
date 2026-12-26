@@ -8,9 +8,10 @@ interface UserRow {
   id: string; email: string; role: Role; branch_id: string | null; branch_code: string | null;
   is_active: boolean; mfa: boolean; branch_scope: string[] | null; scope_codes: string[] | null;
 }
-interface Rule { type: "product" | "sum" | "lte" | "group_total"; fields: string[]; equals: string; severity: "block" | "warn" }
+interface Rule { type: "product" | "sum" | "lte" | "group_total" | "not_seen_before"; fields: string[]; equals: string; severity: "block" | "warn" }
 const ruleText = (r: Rule) => (r.type === "lte" ? `${r.fields[0]} ≤ ${r.equals}`
   : r.type === "group_total" ? `Σ ${r.fields[0]} / ${r.fields[1]} = ${r.equals}`
+  : r.type === "not_seen_before" ? `${r.fields[0]} ≠ earlier files`
   : `${r.fields.join(r.type === "sum" ? " + " : " × ")} = ${r.equals}`);
 interface FullReportType extends ReportType { rules: Rule[]; expected_branches: string[] | null }
 

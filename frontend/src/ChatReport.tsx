@@ -5,7 +5,7 @@ import { issueText, serverText, useT } from "./i18n";
 interface Draft {
   report_type: string | null; report_name?: string; business_date?: string; fields?: FieldSpec[];
   rows?: Record<string, string>[]; issues?: Issue[]; check?: { row: number; field: string }[];
-  from_photo?: boolean; from_voice?: boolean; heard?: string; question: string; photos: string[];
+  from_photo?: boolean; from_voice?: boolean; heard?: string; question: string; photos: string[]; sent_before?: string | null;
 }
 
 /** Report by message or photo: the AI fills the report, the sender checks every value, nothing is saved before Send. */
@@ -84,7 +84,9 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
       if (r.processing === "rejected")
         setMsg({ kind: "error", text: t.resRejected, issues: r.issues.filter((i) => i.severity !== "info") });
       else {
-        setMsg(r.late ? { kind: "late", text: `${t.receivedLate} ${t.resAccepted}` } : { kind: "ok", text: t.resAccepted });
+        const warn = r.issues.filter((i) => i.severity === "warn");  // accepted, but worth a look (e.g. a memo sent before)
+        setMsg({ kind: r.late || warn.length ? "late" : "ok", text: r.late ? `${t.receivedLate} ${t.resAccepted}` : t.resAccepted,
+                 issues: warn.length ? warn : undefined });
         setDraft(null); setText(""); setRecording(null);
         if (photoInput.current) photoInput.current.value = "";
       }
@@ -98,6 +100,10 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
     setDraft((d) => d && { ...d, rows: d.rows!.map((r, n) => (n === i ? { ...r, [field]: value } : r)) });
   const drop = (i: number) => setDraft((d) => d && { ...d, rows: d.rows!.filter((_, n) => n !== i) });
   const flagged = (i: number, field: string) => !!draft?.check?.some((c) => c.row === i + 1 && c.field === field);
+  // a failed check on a cell outranks a hint: red first, then yellow
+  const failed = (i: number, field: string) =>
+    !!draft?.issues?.some((x) => x.severity !== "info" && x.row === i + 1 && x.field === field);
+  const toLook = draft?.rows ? draft.rows.reduce((n, _, i) => n + draft.fields!.filter((f) => failed(i, f.name) || flagged(i, f.name)).length, 0) : 0;
 
   return (
     <section className="card">
@@ -134,9 +140,12 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
           <p><strong>{draft.report_name}</strong> · {t.date}{" "}
             <input type="date" value={draft.business_date} onChange={(e) => setDraft({ ...draft, business_date: e.target.value })} />
           </p>
+          {draft.sent_before && <p className="msg error" role="alert">{t.chatSentBefore.replace("{date}", draft.sent_before)}</p>}
           {draft.heard && <p className="muted">{t.chatHeard}: “{draft.heard}”</p>}
           {draft.question && <p className="msg late" role="status">{draft.question}</p>}
           <p className="muted">{draft.from_photo ? t.chatCheckPhoto : draft.from_voice ? t.chatCheckVoice : t.chatCheckText}</p>
+          <p className={toLook ? "msg late" : "msg ok"} role="status">
+            {toLook ? t.chatToLook.replace("{n}", String(toLook)) : t.chatNothingFlagged}</p>
           <div className="table-wrap">
             <table>
               <thead><tr>{draft.fields!.map((f) => <th key={f.name}>{f.label ?? f.name}{f.required ? " *" : ""}</th>)}<th /></tr></thead>
@@ -145,7 +154,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
                   <tr key={i}>
                     {draft.fields!.map((f) => (
                       <td key={f.name}>
-                        <input className={flagged(i, f.name) ? "check" : undefined} value={r[f.name] ?? ""}
+                        <input className={failed(i, f.name) ? "failed" : flagged(i, f.name) ? "check" : undefined} value={r[f.name] ?? ""}
                                aria-label={`${f.label ?? f.name} ${i + 1}`} onChange={(e) => edit(i, f.name, e.target.value)} />
                       </td>
                     ))}

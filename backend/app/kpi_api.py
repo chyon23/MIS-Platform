@@ -170,7 +170,7 @@ def values(business_date: dt.date, user: User = Depends(require(*READERS))):
                                       # statistical signal: worth a look, not a conclusion
                                       "anomaly": anomaly(val, past.get(b, {}), business_date) if val is not None else None}
                                      for b, val in v["branches"].items()],
-                        "total_alert": crossed.get("TOTAL")})
+                        "total_alert": crossed.get("TOTAL"), "pacing": v.get("pacing")})
         return out
 
 

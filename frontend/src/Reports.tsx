@@ -28,7 +28,7 @@ interface DailySummary {
   rows: ({ branch_code: string; branch_name: string; day_status: "accepted" | "missing" | "not_accepted" } & Record<string, string | null>)[];
   total: Record<string, string | null>;
 }
-type Template = "sales_flash" | "stock_position" | "daily_summary";
+type Template = "sales_flash" | "stock_position" | "daily_summary" | "monthly_pack";
 interface Run {
   id: string; template: Template; version: number; status: RunStatus; sha256: string; pdf_sha256: string | null;
   generated_at: string; generated_by: string;
@@ -323,6 +323,7 @@ export function Reports({ me, reportTypes }: { me: Me; reportTypes: ReportType[]
                 <option value="sales_flash">{t.tpl_sales_flash}</option>
                 <option value="stock_position">{t.tpl_stock_position}</option>
                 <option value="daily_summary">{t.tpl_daily_summary}</option>
+                <option value="monthly_pack">{t.tpl_monthly_pack}</option>
               </select>
             </label>
           )}

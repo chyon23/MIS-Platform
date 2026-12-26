@@ -98,6 +98,9 @@ MODELS = {
                 ["memo_no", "line_no"], [{"type": "product", "fields": ["qty", "rate"], "equals": "amount",
                                           "severity": "warn"},
                                          {"type": "group_total", "fields": ["amount", "memo_no"], "equals": "memo_total",
+                                          "severity": "warn"},
+                                         # the same memo number on another day or depot: a copy or a re-sent memo
+                                         {"type": "not_seen_before", "fields": ["memo_no"], "equals": "memo_no",
                                           "severity": "warn"}], optional=True),
             STOCK,
         ],
