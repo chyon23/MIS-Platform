@@ -110,7 +110,7 @@ def suggest(headers: list, fields: list[dict]) -> dict:
 def issue(code: str, row=None, field=None, value=None, severity="block", **params) -> dict:
     out = {"code": code, "severity": severity, "row": row, "field": field}
     if value is not None:
-        out["value"] = str(value)[:60]
+        out["value"] = str(int(value) if isinstance(value, float) and value.is_integer() else value)[:60]  # 760, not 760.0
     return out | params
 
 
