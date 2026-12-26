@@ -88,18 +88,20 @@ class ChatReport(unittest.TestCase):
 
     def test_photo_memo_numbers_lines_and_checks(self):
         self.fake.answer({"report_type": "order_memo", "business_date": "", "question": "",
-                          "rows": [cells(memo_no="M-17", party="Janata Store", sku="RH200", qty=10, rate=55, amount=550),
+                          "rows": [cells(memo_no="M-17", party="Janata Store", sku="RH200", qty=10, rate=55, amount=550,
+                                         memo_total=910),
                                    cells(memo_no="M-17", party="Janata Store", sku="TS1", qty=2, rate=180, amount=380)]})
         d = self.read(photos=[PNG]).json()
         self.assertEqual([r["line_no"] for r in d["rows"]], ["1", "2"])
         self.assertTrue(d["from_photo"] and len(d["photos"]) == 1)
-        self.assertEqual([i["code"] for i in d["issues"]], ["product_mismatch"])  # 2 x 180 != 380, shown before sending
-        self.assertEqual(d["issues"][0]["row"], 2)                                # counted from the first line
+        # 2 x 180 != 380, and so the lines (930) don't add up to the memo's written total (910): shown before sending
+        self.assertEqual([(i["code"], i["row"]) for i in d["issues"]], [("product_mismatch", 2), ("group_total_mismatch", 1)])
+        self.assertEqual((d["issues"][1]["expected"], d["issues"][1]["group"]), (930, "M-17"))
         self.assertEqual(self.fake.requests[-1]["messages"][0]["content"][0]["type"], "image")
         d["rows"][1]["amount"] = "360"                                           # the DSR corrects it
         r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": "order_memo", "business_date": DAY,
                                                                 "rows": d["rows"], "photos": d["photos"]}).json()
-        self.assertEqual((r["processing"], r["rows"]), ("accepted", 2))
+        self.assertEqual((r["processing"], r["rows"], r["issues"]), ("accepted", 2, []))
 
     def test_unknown_and_bad_input(self):
         self.fake.answer({"report_type": "unknown", "business_date": "", "rows": [], "question": "কোন রিপোর্ট?"})
@@ -119,6 +121,25 @@ class ChatReport(unittest.TestCase):
         self.assertEqual(r.status_code, 201)
         subs = self.c.get("/submissions", headers=self.h, params={"report_type": "dsr_sales", "business_date": "2026-12-09"}).json()
         self.assertEqual([s["branch"] for s in subs], ["D1"])  # branch_id from a submitter is ignored
+
+    def test_group_total_rule_in_files_and_setup(self):
+        from app.parse import apply_mapping
+        fields = [{"name": n, "type": t} for n, t in (("memo", "text"), ("amount", "number"), ("memo_total", "number"))]
+        rule = {"type": "group_total", "fields": ["amount", "memo"], "equals": "memo_total", "severity": "warn"}
+        rows = [["memo", "amount", "memo_total"], ["A", "100", "250"], ["A", "150", ""],   # 250: fine
+                ["B", "70", ""], ["B", "40", "100"],                                       # 110 written as 100
+                ["C", "999", ""]]                                                          # no total: not checked
+        _, issues, _ = apply_mapping(rows, 1, {f["name"]: f["name"] for f in fields}, fields, [], {}, [rule])
+        self.assertEqual([(i["code"], i["row"], i["group"], i["expected"]) for i in issues],
+                         [("group_total_mismatch", 5, "B", 110)])
+        rt = next(r for r in self.c.get("/report-types", headers=self.h).json() if r["code"] == "order_memo")
+        r = self.c.put("/report-types/order_memo/fields", headers=self.h,  # Setup saves the rules it was given back
+                       json={"fields": rt["fields"], "key_fields": rt["key_fields"], "rules": rt["rules"]})
+        self.assertEqual(r.status_code, 200, r.text)
+        bad = dict(rule, fields=["amount"])
+        r = self.c.put("/report-types/order_memo/fields", headers=self.h,
+                       json={"fields": rt["fields"], "key_fields": rt["key_fields"], "rules": [bad]})
+        self.assertEqual(r.status_code, 422)
 
 
 if __name__ == "__main__":

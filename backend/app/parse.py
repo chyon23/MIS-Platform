@@ -207,9 +207,29 @@ def apply_mapping(rows: list[list], header_row: int, columns: dict, fields: list
                 else:
                     seen[key] = excel_row
         records.append((excel_row, record))
+    for rule in rules or []:
+        if rule.get("type") == "group_total":
+            issues += _group_totals(records, rule)
     if not records:
         issues.append(issue("no_rows"))
     return records, (issues_note + issues)[:MAX_ISSUES], True
+
+
+def _group_totals(records: list[tuple[int, dict]], rule: dict) -> list[dict]:
+    """group_total: fields = [value, group]; per group (e.g. one memo) the values must add up to the total written
+    in `equals` (e.g. memo_total) on any of its rows. Groups without a written total are not checked."""
+    value, group = rule["fields"]
+    groups: dict = {}
+    for excel_row, rec in records:
+        if rec.get(group) is not None:
+            g = groups.setdefault(rec[group], {"row": excel_row, "sum": 0.0, "total": None})
+            g["sum"] += rec.get(value) or 0
+            if g["total"] is None and rec.get(rule["equals"]) is not None:
+                g["total"], g["row"] = rec[rule["equals"]], excel_row
+    return [issue("group_total_mismatch", g["row"], rule["equals"], g["total"], rule.get("severity", "warn"),
+                  expected=round(g["sum"], 2), group=key)
+            for key, g in groups.items()
+            if g["total"] is not None and abs(g["sum"] - g["total"]) > max(1.0, 0.005 * abs(g["total"]))]
 
 
 # Text for issue codes, used in emails (the UI has its own copy).
@@ -223,6 +243,7 @@ ISSUE_TEXT = {
         "total_row_skipped": "total row skipped", "unknown_code": "is not in the {master} list",
         "product_mismatch": "does not match {factors} = {expected}", "lookup_empty": "{master} list is empty, not checked",
         "not_month": "is not a month (use 2027-01)",
+        "group_total_mismatch": "lines of {group} add up to {expected}",
     },
     "bn": {
         "required": "খালি", "not_number": "সংখ্যা নয়", "not_integer": "পূর্ণসংখ্যা নয়",
@@ -233,6 +254,7 @@ ISSUE_TEXT = {
         "total_row_skipped": "মোট-এর সারি বাদ দেওয়া হয়েছে", "unknown_code": "{master} তালিকায় নেই",
         "product_mismatch": "{factors} = {expected}-এর সাথে মেলে না", "lookup_empty": "{master} তালিকা খালি, যাচাই হয়নি",
         "not_month": "মাস নয় (2027-01 লিখুন)",
+        "group_total_mismatch": "{group}-এর লাইনগুলোর যোগফল {expected}",
     },
 }
 
