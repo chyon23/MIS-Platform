@@ -1,11 +1,14 @@
 """Constrained AI on Claude. Rules (AI_AGENT_ARCHITECTURE.md):
 - Off unless the server enables it (AI_ENABLED) AND the company's admin turns it on.
-- Only column names, KPI names, branch codes/names and already-computed totals are ever sent. Never file rows.
+- Mode 'aggregates': only column names, KPI names, branch codes/names and already-computed totals are sent.
+  Mode 'content' adds one thing: the report reader may send a sender's own message or photo (their report).
+  Uploaded file rows are never sent.
 - AI never produces a number that reaches a report: summaries are checked number by number, KPI answers are
   computed by code after the model only picks which KPI, date and branch the question means.
 - AI output is a proposal (mapping hints, a draft summary) that a person accepts; nothing is changed by AI.
 - Every call is audited (purpose, model, tokens, a hash of what was sent) and capped per company per day.
 """
+import base64
 import hashlib
 import json
 import os
@@ -36,11 +39,14 @@ def tenant_mode(cur) -> str:
     return row["ai_mode"] if row else "off"
 
 
-def require_ai(cur) -> None:
+MODES = ("off", "aggregates", "content")  # each mode allows everything the one before it does
+
+
+def require_ai(cur, mode: str = "aggregates") -> None:
     if not server_enabled():
         raise HTTPException(503, "AI is not enabled on this server")
-    if tenant_mode(cur) != "aggregates":
-        raise HTTPException(403, "AI is turned off for this company; an admin can turn it on in Setup")
+    if MODES.index(tenant_mode(cur)) < MODES.index(mode):
+        raise HTTPException(403, "This AI feature is turned off for this company; an admin can turn it on in Setup")
     cur.execute("SELECT count(*) AS n FROM audit_log WHERE action = 'ai.call' AND created_at > now() - interval '1 day'")
     if cur.fetchone()["n"] >= DAILY_LIMIT:
         raise HTTPException(429, "Daily AI limit reached for this company")
@@ -53,11 +59,14 @@ def client() -> anthropic.Anthropic:
     return _client
 
 
-def _call(cur, tenant_id, actor_id, purpose: str, system: str, text: str, max_tokens: int, output_config: dict):
+def _call(cur, tenant_id, actor_id, purpose: str, system: str, text: str, max_tokens: int, output_config: dict,
+          images: list[tuple[str, bytes]] = ()):
+    content = [{"type": "image", "source": {"type": "base64", "media_type": mt, "data": base64.b64encode(b).decode()}}
+               for mt, b in images] + [{"type": "text", "text": text}]
     try:
         resp = client().beta.messages.create(
             model=MODEL, max_tokens=max_tokens, system=system,
-            messages=[{"role": "user", "content": text}],
+            messages=[{"role": "user", "content": content}],
             output_config=output_config,
             betas=["server-side-fallback-2026-07-01"], fallbacks="default",  # a refusal is retried on a fallback model
         )
@@ -78,15 +87,16 @@ def _call(cur, tenant_id, actor_id, purpose: str, system: str, text: str, max_to
     audit.record(cur, tenant_id, actor_id, "ai.call", f"ai:{purpose}", {
         "model": resp.model, "stop_reason": resp.stop_reason, "input_tokens": resp.usage.input_tokens,
         "output_tokens": resp.usage.output_tokens, "sent_sha256": hashlib.sha256(text.encode()).hexdigest(),
-        "sent_chars": len(text)})
+        "sent_chars": len(text), "images": [hashlib.sha256(b).hexdigest() for _, b in images]})
     if resp.stop_reason != "end_turn":  # refusal, max_tokens, schema_enforcement_failed: nothing usable
         raise AiFailed(f"AI gave no usable answer ({resp.stop_reason})")
     return next((b.text for b in reversed(resp.content) if b.type == "text"), "")
 
 
-def ask_json(cur, tenant_id, actor_id, purpose: str, system: str, text: str, schema: dict) -> dict:
-    out = _call(cur, tenant_id, actor_id, purpose, system, text, 2000,
-                {"effort": "low", "format": {"type": "json_schema", "schema": schema}})
+def ask_json(cur, tenant_id, actor_id, purpose: str, system: str, text: str, schema: dict,
+             images: list[tuple[str, bytes]] = (), max_tokens: int = 2000) -> dict:
+    out = _call(cur, tenant_id, actor_id, purpose, system, text, max_tokens,
+                {"effort": "low", "format": {"type": "json_schema", "schema": schema}}, images)
     try:
         return json.loads(out)
     except json.JSONDecodeError as e:

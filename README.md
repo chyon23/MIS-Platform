@@ -66,6 +66,7 @@ Claude (Anthropic SDK, `claude-opus-5-6`), off until the server enables it and a
 - **Mapping suggestions** on the format screen (fills only empty choices; a person saves).
 - **Report summary drafts** in Bangla or English; every number must appear in the report's figures (dates checked whole), else standard text is used. Included in the report email, labelled.
 - **Ask tab:** a question in Bangla or English becomes "KPI, branch, date"; the figure is computed by code and labelled Verified with its source.
+- **Report by message or photo:** on the upload page a sender writes the report the way they would say it on the phone, or adds up to 4 photos of a memo. The AI picks the report type and fills its fields; the normal checks run on the draft; values not written as digits are highlighted; the sender corrects and confirms, and only then is it saved as a normal submission (channel `chat`, photos kept as evidence). Needs the company's AI mode "content" (Setup), which also allows the sender's own message or photo to be sent to the AI service. Not yet tested on real handwritten Bangla memos; voice and WhatsApp come later.
 
 ## Dashboard, data feed and templates (done)
 

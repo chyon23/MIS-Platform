@@ -26,7 +26,7 @@ export default function App() {
 
   const [aiOn, setAiOn] = useState(false);
   useEffect(() => {
-    if (me && me.role !== "submitter" && !me.must_change_password) getAiStatus(true).then((s) => setAiOn(!!s?.server_enabled && s.mode === "aggregates"));
+    if (me && me.role !== "submitter" && !me.must_change_password) getAiStatus(true).then((s) => setAiOn(!!s?.server_enabled && s.mode !== "off"));
   }, [me]);
   const reloadTypes = useCallback(() => { api<ReportType[]>("/report-types").then(setReportTypes); }, []);
 

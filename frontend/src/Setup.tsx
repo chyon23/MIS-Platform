@@ -823,6 +823,11 @@ function AiSettings() {
                    onChange={() => run("/ai/settings", "PUT", { ai_mode: "aggregates" }, t.saved)} />
             {t.aiAggregates}
           </label>
+          <label className="inline">
+            <input type="radio" checked={status.mode === "content"}
+                   onChange={() => run("/ai/settings", "PUT", { ai_mode: "content" }, t.saved)} />
+            {t.aiContent}
+          </label>
           <small className="muted">{t.model}: {status.model}</small>
         </div>
       )}

@@ -307,3 +307,7 @@ tr.missing td, tr.rejected td { background: #fcf1ea; }
   .side-actions { margin: 0; }
 }
 .side-actions button { white-space: nowrap; padding: 0.15rem 0.35rem; font-size: 0.8rem; }
+
+/* chat report: values to look at twice */
+.chat-draft input.check { background: var(--late-bg); border-color: var(--late); }
+.chat-draft td input { min-width: 6rem; }

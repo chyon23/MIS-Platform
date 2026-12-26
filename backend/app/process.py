@@ -9,7 +9,7 @@ from .parse import Unreadable, apply_mapping, describe, issue, read_sheet
 
 def process(cur, tenant_id, submission_id, notify: bool = True) -> dict:
     """Outcome is one of: unprocessed (report type has no fields), needs_mapping, accepted, rejected."""
-    cur.execute("""SELECT s.id, s.branch_id, s.report_type_id, s.file_kind, s.sha256, s.submitted_by,
+    cur.execute("""SELECT s.id, s.branch_id, s.report_type_id, s.channel, s.file_kind, s.sha256, s.submitted_by,
                           s.business_date, b.code AS branch_code, rt.name AS report_name, rt.fields, rt.key_fields,
                           rt.rules
                      FROM submissions s JOIN branches b ON b.id = s.branch_id
@@ -22,6 +22,9 @@ def process(cur, tenant_id, submission_id, notify: bool = True) -> dict:
                 " WHERE branch_id = %s AND report_type_id = %s ORDER BY version DESC LIMIT 1",
                 (sub["branch_id"], sub["report_type_id"]))
     mapping = cur.fetchone()
+    if sub["channel"] == "chat":  # the chat reader writes the field names as headers; the branch's Excel mapping doesn't apply
+        mapping = {"id": None, "version": None, "sheet": None, "header_row": 1,
+                   "columns": {f["name"]: f["name"] for f in sub["fields"]}}
 
     records, issues, outcome = [], [], "needs_mapping"
     if mapping:

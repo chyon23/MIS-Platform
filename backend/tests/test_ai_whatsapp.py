@@ -33,7 +33,7 @@ class FakeClaude:
         self.answers.append((value if isinstance(value, str) else json.dumps(value), stop))
 
     def sent(self, i=-1) -> str:
-        return self.requests[i]["messages"][0]["content"]
+        return "".join(b.get("text", "") for b in self.requests[i]["messages"][0]["content"])
 
 
 class MetaStub(BaseHTTPRequestHandler):

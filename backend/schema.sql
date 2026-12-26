@@ -306,7 +306,7 @@ CREATE TABLE IF NOT EXISTS kpi_alerts (
 
 -- ---------- connectors (Phase 2): machine keys for agents such as the Tally agent ----------
 ALTER TABLE submissions DROP CONSTRAINT IF EXISTS submissions_channel_check;
-ALTER TABLE submissions ADD CONSTRAINT submissions_channel_check CHECK (channel IN ('web','email','connector'));
+ALTER TABLE submissions ADD CONSTRAINT submissions_channel_check CHECK (channel IN ('web','email','connector','chat'));
 
 -- A key can only send the listed report types for one branch. Only a hash of the secret is stored.
 CREATE TABLE IF NOT EXISTS api_keys (
@@ -330,6 +330,9 @@ CREATE TABLE IF NOT EXISTS tenant_settings (
     ai_mode    text NOT NULL DEFAULT 'off' CHECK (ai_mode IN ('off','aggregates')),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+-- 'content': also lets the report reader send a sender's own message or photo (their report) to the AI service.
+ALTER TABLE tenant_settings DROP CONSTRAINT IF EXISTS tenant_settings_ai_mode_check;
+ALTER TABLE tenant_settings ADD CONSTRAINT tenant_settings_ai_mode_check CHECK (ai_mode IN ('off','aggregates','content'));
 
 -- AI-drafted report summaries. Kept apart from the approved report file, so approval still covers the exact file.
 CREATE TABLE IF NOT EXISTS ai_drafts (
@@ -427,8 +430,6 @@ $$;
 
 -- Ratio KPIs (e.g. present / on roll): sum(field) / sum(denominator) x 100
 ALTER TABLE kpis ADD COLUMN IF NOT EXISTS denominator text;
-ALTER TABLE kpis DROP CONSTRAINT IF EXISTS kpis_agg_check;
-ALTER TABLE kpis ADD CONSTRAINT kpis_agg_check CHECK (agg IN ('sum','count','avg','achievement','ratio','per'));
 
 -- Automatic report runs: the scheduler builds the report at run_at (Bangladesh time) for today - day_offset,
 -- then it waits for approval like any other run. generated_by is NULL for those (the scheduler is the maker).

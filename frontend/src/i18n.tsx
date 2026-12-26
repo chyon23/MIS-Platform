@@ -4,6 +4,13 @@ import type { Issue } from "./api";
 export type Lang = "bn" | "en";
 
 const en = {
+  chatTitle: "Report by message or photo", chatHelp: "Write it the way you would say it on the phone, or add a photo of the memo. You check every value before it is sent.",
+  chatMessage: "Message", chatExample: "e.g. Today route Mirpur-10, 35 shops visited, 22 orders, 95 lines, sales 84,000, returns 1,200",
+  chatPhotos: "Photos (optional, up to 4)", chatRead: "Read it", chatReading: "Reading…",
+  chatCheckText: "Check the values. Yellow cells were not written as digits in your message: look at them twice.",
+  chatCheckPhoto: "Read from a photo: check every value against the paper before sending.",
+  chatRemove: "Remove", chatSend: "Correct, send", chatDiscard: "Discard",
+  aiContent: "On, plus report reading: a sender's own message or photo is sent to read their report",
   lang: "en" as Lang,
   appName: "MIS Portal",
   welcome: "Welcome back,", grpDaily: "Daily work", grpAnalysis: "Analysis", grpAdmin: "Administration", filterAll: "All", statExpected: "Expected", statReceived: "Received",
@@ -184,6 +191,13 @@ const en = {
 };
 
 const bn: typeof en = {
+  chatTitle: "মেসেজ বা ছবিতে রিপোর্ট", chatHelp: "ফোনে যেভাবে বলেন সেভাবে লিখুন, বা মেমোর ছবি দিন। পাঠানোর আগে প্রতিটি সংখ্যা আপনি দেখে নেবেন।",
+  chatMessage: "মেসেজ", chatExample: "যেমন: আজ রুট মিরপুর-১০, ৩৫ দোকানে গেছি, ২২টা অর্ডার, ৯৫টা আইটেম, বিক্রি ৮৪ হাজার, ফেরত ১২০০",
+  chatPhotos: "ছবি (ঐচ্ছিক, ৪টা পর্যন্ত)", chatRead: "পড়ো", chatReading: "পড়ছি…",
+  chatCheckText: "সংখ্যাগুলো মিলিয়ে নিন। হলুদ ঘরের সংখ্যা আপনার মেসেজে অঙ্কে লেখা ছিল না, দুবার দেখুন।",
+  chatCheckPhoto: "ছবি থেকে পড়া: পাঠানোর আগে প্রতিটি সংখ্যা কাগজের সাথে মিলিয়ে নিন।",
+  chatRemove: "বাদ দিন", chatSend: "ঠিক আছে, পাঠাও", chatDiscard: "বাতিল",
+  aiContent: "চালু, সাথে রিপোর্ট পড়া: প্রেরকের নিজের মেসেজ বা ছবি পড়ার জন্য পাঠানো হয়",
   lang: "bn",
   appName: "MIS পোর্টাল",
   welcome: "স্বাগতম,", grpDaily: "প্রতিদিনের কাজ", grpAnalysis: "বিশ্লেষণ", grpAdmin: "পরিচালনা", filterAll: "সব", statExpected: "প্রত্যাশিত", statReceived: "জমা হয়েছে",

@@ -31,7 +31,7 @@ def status(user: User = Depends(require(*READERS))):
 
 
 class SettingsIn(BaseModel):
-    ai_mode: Literal["off", "aggregates"]
+    ai_mode: Literal["off", "aggregates", "content"]
 
 
 @router.put("/settings")
