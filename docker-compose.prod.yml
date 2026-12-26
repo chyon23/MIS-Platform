@@ -41,6 +41,7 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       pdf: { condition: service_started }
+    networks: [default, speech]         # the only service that talks to the speech container
 
   scheduler:                          # reminders, email-in, KPI alerts, audit anchors, backups, restore tests
     <<: *backend
@@ -60,12 +61,11 @@ services:
       XDG_CACHE_HOME: /tmp
 
   speech:                             # Whisper speech-to-text for voice reports; audio never leaves the server
-    build:
-      context: ./speech
-      args: { WHISPER_MODEL: "${WHISPER_MODEL:-medium}" }
+    build: ./speech
     restart: unless-stopped
     read_only: true
     tmpfs: [/tmp]
+    networks: [speech]               # internal network: no way out to the internet
 
   web:                                # the only service reachable from outside
     build: ./frontend
@@ -86,3 +86,7 @@ volumes:
   anchors:
   caddy_data:
   caddy_config:
+
+networks:
+  speech:
+    internal: true

@@ -9,13 +9,15 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import onnxruntime
 from faster_whisper import WhisperModel
+
+onnxruntime.disable_telemetry_events()  # the voice-activity filter runs on onnxruntime, which reports usage by default
 
 MAX_AUDIO = 10 * 1024 * 1024
 MAX_SECONDS = 180
 LANGUAGE = os.environ.get("WHISPER_LANGUAGE", "bn") or None  # empty = detect; DSRs mostly speak Bangla
-model = WhisperModel(os.environ["WHISPER_MODEL"], device="cpu", compute_type="int8",
-                     download_root=os.environ.get("MODEL_DIR", "/models"), cpu_threads=os.cpu_count() or 4)
+model = WhisperModel(os.environ["WHISPER_MODEL"], device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
 one_at_a_time = threading.Lock()  # one transcription uses all cores; a queue beats running several at once
 
 
