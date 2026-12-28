@@ -103,12 +103,23 @@ class AgentOutbox(unittest.TestCase):
             FakeMis.status = 201
         self.assertEqual(len(list(tally_agent.FAILED.glob("*.csv"))), 1)
 
+    def test_manifest_travels_and_survives_the_outbox(self):
+        data = b"voucher_no,party,amount\n1,A,10.50\n2,B,\n3,C,4\n"
+        m = tally_agent.manifest("tally_sales", "2026-12-10", data, "amount")
+        self.assertEqual((m["row_count"], m["control_total"]), ("3", "14.50"))
+        offline = {"mis": {"url": "http://127.0.0.1:9/api", "api_key": "mis_k_s"}}
+        tally_agent.send_or_queue(offline, "tally_sales", "2026-12-10", data, "amount")
+        tally_agent.flush_outbox(self.cfg)
+        fields = FakeMis.received[0][1]
+        self.assertEqual(fields["idempotency_key"].decode(), m["idempotency_key"])  # a retry reuses the key
+        self.assertEqual((fields["control_field"], fields["agent_version"]), (b"amount", tally_agent.VERSION.encode()))
+
 
 def setUpModule():
-    global STORAGE
+    global STORAGE, OWNER
     STORAGE = tempfile.TemporaryDirectory()
     os.environ["STORAGE_DIR"] = STORAGE.name
-    owner = fresh_db()
+    owner = OWNER = fresh_db()
     from app import bootstrap
     bootstrap.create_tenant(owner, "Tally T", "admin@tl.test", "password-tl-123")
     bootstrap.create_tenant(owner, "Other O", "admin@ot.test", "password-ot-123")
@@ -117,6 +128,18 @@ def setUpModule():
 def tearDownModule():
     reset_pool()
     STORAGE.cleanup()
+
+
+class Manifest(unittest.TestCase):
+    def test_problems(self):
+        from app.connector import manifest_problem
+        import hashlib
+        data = b"item,closing_value\nA,10\nB,2.5\n"
+        self.assertIsNone(manifest_problem(data, hashlib.sha256(data).hexdigest(), 2, "closing_value", 12.5))
+        self.assertIn("sha256", manifest_problem(data, "0" * 64, None, None, None))
+        self.assertIn("3", manifest_problem(data, None, 3, None, None))
+        self.assertIn("12.50", manifest_problem(data, None, None, "closing_value", 13))
+        self.assertIn("no column", manifest_problem(data, None, None, "amount", 1))
 
 
 class ConnectorApi(unittest.TestCase):
@@ -171,6 +194,45 @@ class ConnectorApi(unittest.TestCase):
         self.assertEqual(self.c.post("/connector/keys", headers=self.other, json={"name": "x", "branch_id": self.b1,
                                                                                   "report_types": ["tally_sales"]}).status_code, 422)
         self.assertEqual(self.c.get("/connector/keys", headers=self.other).json(), [])
+
+    def test_idempotent_repeat_and_manifest_check(self):
+        data = b"voucher_no,party,amount\n201,Cash,100\n202,Rahim,50.25\n"
+        m = {"idempotency_key": "tally_sales:2026-12-10:abc", "row_count": "2", "control_field": "amount",
+             "control_total": "150.25", "agent_version": "1.1"}
+
+        def post(body, extra):
+            return self.c.post("/connector/submissions", headers={"X-API-Key": self.key}, files={"file": ("s.csv", body)},
+                               data={"report_type": "tally_sales", "business_date": str(DAY), **extra})
+        first = post(data, m)
+        self.assertEqual((first.status_code, first.json()["duplicate"]), (201, False), first.text)
+        again = post(data, m)
+        self.assertEqual((again.status_code, again.json()["duplicate"], again.json()["id"]), (200, True, first.json()["id"]))
+        self.assertEqual(post(data + b"203,X,1\n", {**m, "row_count": "3", "control_total": "151.25"}).status_code, 409)
+        self.assertEqual(post(data, {**m, "idempotency_key": "k2", "control_total": "150"}).status_code, 422)
+        self.assertEqual(post(data, {**m, "idempotency_key": "k3", "row_count": "5"}).status_code, 422)
+        keys = {k["id"]: k for k in self.c.get("/connector/keys", headers=self.h).json()}
+        self.assertEqual(keys[self.key_id]["agent_version"], "1.1")
+
+    def test_heartbeat_and_silent_alert(self):
+        import psycopg2
+        from app import jobs
+        r = self.c.post("/connector/keys", headers=self.h, json={"name": "quiet PC", "branch_id": self.b2,
+                                                                  "report_types": ["tally_sales"], "silent_hours": 2})
+        kid, key = r.json()["id"], r.json()["key"]
+        hb = self.c.post("/connector/heartbeat", headers={"X-API-Key": key},
+                         json={"ok": False, "error": "Cannot reach Tally", "agent_version": "1.1"})
+        self.assertEqual(hb.status_code, 200, hb.text)
+        k = next(x for x in self.c.get("/connector/keys", headers=self.h).json() if x["id"] == kid)
+        self.assertEqual((k["last_run_ok"], k["last_error"], k["silent"]), (False, "Cannot reach Tally", False))
+        with psycopg2.connect(OWNER) as conn, conn.cursor() as cur:  # a failed run is not a good contact: age the key
+            cur.execute("UPDATE api_keys SET created_at = now() - interval '3 hours' WHERE id = %s", (kid,))
+        self.assertTrue(next(x for x in self.c.get("/connector/keys", headers=self.h).json() if x["id"] == kid)["silent"])
+        mine = lambda: [a for a in jobs.silent_agents() if a["key"] == kid]
+        self.assertEqual(len(mine()), 1)
+        self.assertEqual(mine(), [])  # once per silence
+        self.c.post("/connector/heartbeat", headers={"X-API-Key": key}, json={"ok": True})
+        k = next(x for x in self.c.get("/connector/keys", headers=self.h).json() if x["id"] == kid)
+        self.assertEqual((k["last_run_ok"], k["last_error"], k["silent"]), (True, None, False))
 
 
 if __name__ == "__main__":

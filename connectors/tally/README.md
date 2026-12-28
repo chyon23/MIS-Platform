@@ -9,6 +9,17 @@ TallyPrime (XML server, port 9000)  <- tally_agent.py -> /api/connector/submissi
                                        outbox/ if offline        -> same checks, reports, reconciliation
 ```
 
+## What it does and does not do (for the customer's IT)
+
+- Reads two fixed Tally exports (sales vouchers, closing stock). The requests are written in `tally_agent.py`;
+  MIS can never send it a query or a command, and it writes nothing to Tally.
+- Connects out only: HTTPS to the MIS address. No inbound port, no remote shell.
+- Each file goes with a manifest (sha256, row count, total of the amount or value column). MIS refuses a file that
+  does not match, and an idempotency key makes a retry return the first receipt instead of counting twice.
+- After each run it reports "worked" or the error, so MIS Setup shows the agent's health and emails the admins
+  when it has sent nothing successfully for 26 hours (changeable per key).
+- To stop it: disable the scheduled task. To cut it off from MIS: revoke its key in Setup.
+
 ## In MIS (admin, once per Tally PC)
 
 1. Setup tab > Connectors > **Create Tally report types** (makes `tally_sales` and `tally_stock`).

@@ -2,7 +2,14 @@
 
 A key can only upload the report types it lists, for its one branch, and nothing else: it cannot read data.
 Uploads go through exactly the same checks, mapping, validation and audit as a branch upload.
+
+An agent may add a manifest to each upload (sha256, row count, a column total): if the file that arrived does not
+match it, the upload is refused, so nothing is lost or changed on the way unnoticed. An idempotency key makes a
+repeat of the same upload (a retry after a lost answer) return the first receipt instead of a second version.
+Agents report each run (/connector/heartbeat); a key with no successful contact for `silent_hours` is flagged
+and its admins are emailed once (jobs.silent_agents).
 """
+import csv
 import datetime as dt
 import hashlib
 import hmac
@@ -12,6 +19,7 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import audit
@@ -59,20 +67,86 @@ def connector_key(x_api_key: str = Header(default="")) -> dict:
 
 @router.post("/submissions", status_code=201)
 async def upload(report_type: str = Form(...), business_date: dt.date = Form(...), file: UploadFile = File(...),
+                 idempotency_key: str | None = Form(None, max_length=200), sha256: str | None = Form(None, max_length=64),
+                 row_count: int | None = Form(None, ge=0), control_field: str | None = Form(None, max_length=40),
+                 control_total: float | None = Form(None), agent_version: str | None = Form(None, max_length=40),
                  key: dict = Depends(connector_key)):
     if report_type not in key["report_types"]:
         raise HTTPException(403, "This key may not send that report type")
     data = await file.read(MAX_BYTES + 1)
+    problem = manifest_problem(data, sha256, row_count, control_field, control_total)
+    if problem:
+        raise HTTPException(422, f"Upload does not match its manifest: {problem}")
+    manifest = {k: v for k, v in (("sha256", sha256), ("row_count", row_count), ("control_field", control_field),
+                                  ("control_total", control_total), ("agent_version", agent_version)) if v is not None}
     try:
         with tx(key["tenant_id"]) as cur:
+            if idempotency_key:
+                cur.execute("SELECT id, sha256, processing FROM submissions WHERE branch_id = %s AND idem_key = %s",
+                            (key["branch_id"], idempotency_key))
+                first = cur.fetchone()
+                if first:
+                    if first["sha256"] != hashlib.sha256(data).hexdigest():
+                        raise HTTPException(409, "This idempotency key was already used for different data")
+                    return JSONResponse({"id": str(first["id"]), "sha256": first["sha256"],
+                                         "processing": first["processing"], "duplicate": True})
             _ensure_mapping(cur, key, report_type, data)
             result = record_submission(cur, key["tenant_id"], None, key["branch_id"], report_type, business_date,
-                                       file.filename or "connector.csv", data, "connector")
+                                       file.filename or "connector.csv", data, "connector", idempotency_key)
+            # a concurrent twin is refused by the unique index (500); the agent retries and gets the first receipt
+            cur.execute("UPDATE api_keys SET last_ok_at = now(), agent_version = coalesce(%s, agent_version)"
+                        " WHERE id = %s", (agent_version, key["id"]))
             audit.record(cur, key["tenant_id"], None, "connector.upload", f"api_key:{key['id']}",
-                         {"report_type": report_type, "date": str(business_date), "submission": result["id"]})
-            return result
+                         {"report_type": report_type, "date": str(business_date), "submission": result["id"],
+                          "idempotency_key": idempotency_key, "manifest": manifest})
+            return {**result, "duplicate": False}
     except FileRejected as e:
         raise HTTPException(422, str(e))
+
+
+def manifest_problem(data: bytes, sha256: str | None, row_count: int | None, control_field: str | None,
+                     control_total: float | None) -> str | None:
+    """What does not match between the file and the agent's manifest (None = all given parts match)."""
+    if sha256 is not None and sha256.lower() != hashlib.sha256(data).hexdigest():
+        return "sha256 differs (the file changed on the way)"
+    if row_count is None and control_field is None:
+        return None
+    try:
+        rows = list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
+    except (UnicodeDecodeError, csv.Error):
+        return "row count or total given, but the file is not a UTF-8 CSV"
+    if row_count is not None and row_count != len(rows):
+        return f"{len(rows)} rows arrived, the manifest says {row_count}"
+    if control_field is not None:
+        if control_total is None or (rows and control_field not in rows[0]):
+            return f"no column '{control_field}' to total"
+        try:
+            total = sum(float(r[control_field]) for r in rows if (r[control_field] or "").strip())
+        except ValueError:
+            return f"column '{control_field}' has a value that is not a number"
+        if abs(total - control_total) > 0.005:
+            return f"'{control_field}' totals {total:.2f}, the manifest says {control_total:.2f}"
+    return None
+
+
+class RunIn(BaseModel):
+    ok: bool
+    error: str | None = Field(None, max_length=500)
+    agent_version: str | None = Field(None, max_length=40)
+
+
+@router.post("/heartbeat")
+def heartbeat(body: RunIn, key: dict = Depends(connector_key)):
+    """The agent reports how its run went, so admins see a failing agent (e.g. Tally closed) before data is missed."""
+    with tx(key["tenant_id"]) as cur:
+        cur.execute("UPDATE api_keys SET last_run_at = now(), last_run_ok = %s, last_error = %s,"
+                    " last_ok_at = CASE WHEN %s THEN now() ELSE last_ok_at END,"
+                    " agent_version = coalesce(%s, agent_version) WHERE id = %s",
+                    (body.ok, None if body.ok else body.error, body.ok, body.agent_version, key["id"]))
+        if not body.ok:
+            audit.record(cur, key["tenant_id"], None, "connector.agent_error", f"api_key:{key['id']}",
+                         {"error": body.error, "agent_version": body.agent_version})
+    return {"recorded": True}
 
 
 def _ensure_mapping(cur, key: dict, report_type: str, data: bytes) -> None:
@@ -104,13 +178,16 @@ class KeyIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     branch_id: str
     report_types: list[str] = Field(min_length=1, max_length=20)
+    silent_hours: int = Field(26, ge=1, le=720)
 
 
 @router.get("/keys")
 def list_keys(user: User = Depends(require("admin"))):
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("SELECT k.id, k.name, b.code AS branch_code, k.report_types, k.created_at, k.last_used_at,"
-                    " k.revoked_at, u.email AS created_by FROM api_keys k JOIN branches b ON b.id = k.branch_id"
+                    " k.revoked_at, u.email AS created_by, k.agent_version, k.last_run_at, k.last_run_ok, k.last_error,"
+                    " k.last_ok_at, k.silent_hours, (k.revoked_at IS NULL AND coalesce(k.last_ok_at, k.created_at)"
+                    "   < now() - make_interval(hours => k.silent_hours)) AS silent FROM api_keys k JOIN branches b ON b.id = k.branch_id"
                     " LEFT JOIN users u ON u.id = k.created_by ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC")
         return cur.fetchall()
 
@@ -126,9 +203,10 @@ def create_key(body: KeyIn, user: User = Depends(require("admin"))):
         cur.execute("SELECT count(*) AS n FROM report_types WHERE code = ANY(%s)", (body.report_types,))
         if cur.fetchone()["n"] != len(set(body.report_types)):
             raise HTTPException(422, "Unknown report type in the list")
-        cur.execute("INSERT INTO api_keys (tenant_id, name, branch_id, report_types, secret_hash, created_by)"
-                    " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-                    (user.tenant_id, body.name, branch_id, sorted(set(body.report_types)), _hash(secret), user.id))
+        cur.execute("INSERT INTO api_keys (tenant_id, name, branch_id, report_types, secret_hash, created_by, silent_hours)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    (user.tenant_id, body.name, branch_id, sorted(set(body.report_types)), _hash(secret), user.id,
+                     body.silent_hours))
         key_id = cur.fetchone()["id"]
         audit.record(cur, user.tenant_id, user.id, "connector.key_created", f"api_key:{key_id}",
                      {"name": body.name, "branch_id": branch_id, "report_types": body.report_types})

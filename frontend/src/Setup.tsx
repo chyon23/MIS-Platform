@@ -417,6 +417,8 @@ function NewReportType({ fresh, setFresh, run, onCreated }: {
 interface ApiKey {
   id: string; name: string; branch_code: string; report_types: string[]; created_at: string;
   last_used_at: string | null; revoked_at: string | null; created_by: string | null;
+  agent_version: string | null; last_run_at: string | null; last_run_ok: boolean | null; last_error: string | null;
+  silent: boolean; silent_hours: number;
 }
 
 function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
@@ -462,12 +464,20 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
       )}
       <div className="table-wrap">
         <table>
-          <thead><tr><th>{t.name}</th><th>{t.branch}</th><th>{t.reportTypes}</th><th>{t.lastUsed}</th><th /></tr></thead>
+          <thead><tr><th>{t.name}</th><th>{t.branch}</th><th>{t.reportTypes}</th><th>{t.lastUsed}</th><th>{t.agentHealth}</th><th /></tr></thead>
           <tbody>
             {keys.map((k) => (
               <tr key={k.id} className={k.revoked_at ? "inactive" : ""}>
                 <td>{k.name}</td><td>{k.branch_code}</td><td><small>{k.report_types.join(", ")}</small></td>
                 <td>{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—"}</td>
+                <td>
+                  {k.silent && <span className="badge missing" title={t.agentSilentHelp(k.silent_hours)}>{t.agentSilent}</span>}{" "}
+                  {k.last_run_at && (k.last_run_ok
+                    ? <small>{t.agentRunOk} {new Date(k.last_run_at).toLocaleString()}</small>
+                    : <span className="badge rejected" title={k.last_error ?? ""}>{t.agentRunFailed}</span>)}
+                  {k.last_run_ok === false && k.last_error && <><br /><small className="muted">{k.last_error}</small></>}
+                  {k.agent_version && <><br /><small className="muted">v{k.agent_version}</small></>}
+                </td>
                 <td>{k.revoked_at ? <span className="muted">{t.revoked}</span>
                   : <button type="button" className="link" onClick={() => run(`/connector/keys/${k.id}/revoke`, "POST", {}, t.saved)}>{t.revoke}</button>}</td>
               </tr>

@@ -561,3 +561,15 @@ ALTER TABLE tenant_settings ADD COLUMN IF NOT EXISTS summary_to text[] NOT NULL 
 ALTER TABLE kpis DROP CONSTRAINT IF EXISTS kpis_agg_check;
 ALTER TABLE kpis ADD CONSTRAINT kpis_agg_check
     CHECK (agg IN ('sum','count','avg','achievement','ratio','per','distinct','per_distinct','returns'));
+
+-- Connector agents: a repeat of the same upload is answered with the first receipt (idempotency key per branch),
+-- and each agent reports its runs so admins see its health and get an email when it goes quiet.
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS idem_key text;
+CREATE UNIQUE INDEX IF NOT EXISTS submissions_idem ON submissions (tenant_id, branch_id, idem_key) WHERE idem_key IS NOT NULL;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS agent_version text;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_run_at timestamptz;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_run_ok boolean;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_error text;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_ok_at timestamptz;
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS silent_hours int NOT NULL DEFAULT 26 CHECK (silent_hours BETWEEN 1 AND 720);
+GRANT UPDATE (agent_version, last_run_at, last_run_ok, last_error, last_ok_at) ON api_keys TO mis_app;

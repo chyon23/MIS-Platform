@@ -30,6 +30,11 @@ def job_email_in():
     return "polled"
 
 
+def job_silent_agents():
+    from .jobs import silent_agents
+    return f"{len(silent_agents())} silent agent alert(s)"
+
+
 def job_kpi():
     from .jobs import kpi_alerts
     return f"{len(kpi_alerts())} new KPI alert(s)"
@@ -76,6 +81,7 @@ INTERVAL = [  # (name, every minutes, job)
     ("remind", 15, job_remind),
     ("email_in", 5, job_email_in),
     ("auto_reports", 5, job_auto_reports),
+    ("silent_agents", 60, job_silent_agents),
 ]
 DAILY = [  # (name, time, job, only on day of month)
     ("kpi_alerts", _hhmm("KPI_ALERT_TIME", "21:00"), job_kpi, None),

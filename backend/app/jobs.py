@@ -56,6 +56,35 @@ def remind() -> list[dict]:
     return sent
 
 
+def silent_agents() -> list[dict]:
+    """Email a company's admins when one of its agents has had no successful contact for its silent_hours.
+    Once per silence: the alert is keyed on the last good contact, so it fires again only after a new one."""
+    sent = []
+    for tenant_id in _tenant_ids():
+        with tx(tenant_id) as cur:
+            cur.execute("SELECT k.id, k.name, b.code AS branch, coalesce(k.last_ok_at, k.created_at) AS seen,"
+                        " k.last_error FROM api_keys k JOIN branches b ON b.id = k.branch_id"
+                        " WHERE k.revoked_at IS NULL"
+                        " AND coalesce(k.last_ok_at, k.created_at) < now() - make_interval(hours => k.silent_hours)")
+            for k in cur.fetchall():
+                target = f"agent_silent:{k['id']}:{k['seen'].isoformat()}"
+                cur.execute("SELECT 1 FROM audit_log WHERE action = 'connector.silent' AND target = %s", (target,))
+                if cur.fetchone():
+                    continue
+                cur.execute("SELECT email FROM users WHERE role = 'admin' AND is_active")
+                to = [r["email"] for r in cur.fetchall()]
+                seen = k["seen"].astimezone(BD).strftime("%Y-%m-%d %H:%M")
+                last = f"\nLast error / শেষ ত্রুটি: {k['last_error']}\n" if k["last_error"] else "\n"
+                body = (f"The agent '{k['name']}' ({k['branch']}) has not sent anything successfully since {seen}. "
+                        f"Check that the PC is on, the agent is scheduled and Tally is open.{last}\n"
+                        f"'{k['name']}' এজেন্ট ({k['branch']}) {seen} থেকে সফলভাবে কিছু পাঠায়নি। কম্পিউটার চালু আছে কি না, "
+                        f"এজেন্ট নির্ধারিত সময়ে চলছে কি না আর Tally খোলা কি না দেখুন।\n")
+                delivered = send_email(to, f"Agent silent: {k['name']} / এজেন্ট চুপ", body) if to else False
+                audit.record(cur, tenant_id, None, "connector.silent", target, {"to": to, "delivered": delivered})
+                sent.append({"tenant_id": str(tenant_id), "key": str(k["id"]), "to": to, "delivered": delivered})
+    return sent
+
+
 def _tenant_ids() -> list:
     with tx() as cur:
         cur.execute("SELECT list_tenant_ids() AS id")

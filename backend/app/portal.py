@@ -29,7 +29,7 @@ def as_uuid(value: str, what: str) -> str:
 # ---------- shared by web upload and email-in ----------
 
 def record_submission(cur, tenant_id, user_id, branch_id, report_type: str, business_date: dt.date,
-                      name: str, data: bytes, channel: str) -> dict:
+                      name: str, data: bytes, channel: str, idem_key: str | None = None) -> dict:
     """Validate, store unchanged, insert, audit. Raises FileRejected with a user-facing reason."""
     kind = check_file(name, data)
     cur.execute("SELECT id, (now() AT TIME ZONE timezone)::date AS today,"
@@ -46,10 +46,10 @@ def record_submission(cur, tenant_id, user_id, branch_id, report_type: str, busi
         raise FileRejected("Unknown branch")
     digest = store(tenant_id, data)
     cur.execute("INSERT INTO submissions (tenant_id, branch_id, report_type_id, business_date, original_name,"
-                " file_kind, sha256, size_bytes, channel, submitted_by)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, received_at",
+                " file_kind, sha256, size_bytes, channel, submitted_by, idem_key)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id, received_at",
                 (tenant_id, branch_id, rt["id"], business_date, name[:255], kind, digest, len(data), channel,
-                 user_id))
+                 user_id, idem_key))
     row = cur.fetchone()
     late = row["received_at"] > rt["deadline"]
     audit.record(cur, tenant_id, user_id, "submission.received", f"submission:{row['id']}",

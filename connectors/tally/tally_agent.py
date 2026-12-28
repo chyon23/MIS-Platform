@@ -4,6 +4,11 @@ It asks Tally (its built-in XML server, default http://localhost:9000) for one d
 stock, turns them into CSV, and uploads them to MIS with a branch-scoped API key. If MIS cannot be reached
 (power or internet cut), files wait in ./outbox and go with the next run. Nothing is ever written to Tally.
 
+Safety: the requests sent to Tally are fixed in this file (read-only exports); MIS can never send this agent a query
+or a command. Each upload carries a manifest (sha256, row count, column total) that MIS checks, and an idempotency
+key, so a retry never counts twice. After each run the agent tells MIS whether it worked, so a failing or silent
+agent shows up in MIS Setup and its admins are emailed.
+
 Setup on the Tally PC:
   1. TallyPrime: F1 Help > Settings > Connectivity > "TallyPrime acts as" = Server (or Both), port 9000.
   2. Copy tally_agent.ini.example to tally_agent.ini; fill in the MIS address and the API key from MIS Setup.
@@ -19,6 +24,7 @@ Commands:
 import configparser
 import csv
 import datetime as dt
+import hashlib
 import io
 import json
 import re
@@ -30,6 +36,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+VERSION = "1.1"
 HERE = Path(__file__).resolve().parent
 OUTBOX, FAILED = HERE / "outbox", HERE / "failed"
 
@@ -146,16 +153,21 @@ class Rejected(Exception):
     """MIS answered but refused the file (wrong key, bad data): retrying will not help."""
 
 
-def upload(mis_url: str, api_key: str, report_type: str, day: str, name: str, data: bytes) -> dict:
-    boundary = uuid.uuid4().hex
-    parts = []
-    for field, value in (("report_type", report_type), ("business_date", day)):
-        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'.encode())
-    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
-                 f"Content-Type: text/csv\r\n\r\n".encode() + data + b"\r\n")
-    parts.append(f"--{boundary}--\r\n".encode())
-    req = urllib.request.Request(f"{mis_url.rstrip('/')}/connector/submissions", data=b"".join(parts), method="POST",
-                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "X-API-Key": api_key})
+def manifest(report_type: str, day: str, data: bytes, control_field: str | None = None) -> dict:
+    """What MIS checks the file against. The key depends only on the content, so a retry reuses it."""
+    sha = hashlib.sha256(data).hexdigest()
+    rows = list(csv.DictReader(io.StringIO(data.decode("utf-8-sig"))))
+    out = {"idempotency_key": f"{report_type}:{day}:{sha[:32]}", "sha256": sha, "row_count": str(len(rows)),
+           "agent_version": VERSION}
+    if control_field:
+        out["control_field"] = control_field
+        out["control_total"] = f"{sum(float(r[control_field]) for r in rows if (r[control_field] or '').strip()):.2f}"
+    return out
+
+
+def _post(mis_url: str, api_key: str, path: str, body: bytes, content_type: str) -> dict:
+    req = urllib.request.Request(f"{mis_url.rstrip('/')}{path}", data=body, method="POST",
+                                 headers={"Content-Type": content_type, "X-API-Key": api_key})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read())
@@ -168,16 +180,38 @@ def upload(mis_url: str, api_key: str, report_type: str, day: str, name: str, da
         raise ConnectionError(str(e))
 
 
-def send_or_queue(cfg, report_type: str, day: str, data: bytes) -> str:
-    name = f"{report_type}_{day}.csv"
+def report_run(cfg, ok: bool, error: str = "") -> None:
+    """Best effort: a run's outcome is only for MIS's health view, so a failure to report it is ignored."""
+    body = json.dumps({"ok": ok, "error": error[:500] or None, "agent_version": VERSION}).encode()
     try:
-        r = upload(cfg["mis"]["url"], cfg["mis"]["api_key"], report_type, day, name, data)
-        return f"{report_type} {day}: sent, {r.get('processing')}"
+        _post(cfg["mis"]["url"], cfg["mis"]["api_key"], "/connector/heartbeat", body, "application/json")
+    except (ConnectionError, Rejected):
+        pass
+
+
+def upload(mis_url: str, api_key: str, report_type: str, day: str, name: str, data: bytes,
+           extra: dict | None = None) -> dict:
+    boundary = uuid.uuid4().hex
+    parts = []
+    for field, value in (("report_type", report_type), ("business_date", day), *(extra or {}).items()):
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"\r\n\r\n{value}\r\n'.encode())
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                 f"Content-Type: text/csv\r\n\r\n".encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return _post(mis_url, api_key, "/connector/submissions", b"".join(parts), f"multipart/form-data; boundary={boundary}")
+
+
+def send_or_queue(cfg, report_type: str, day: str, data: bytes, control_field: str | None = None) -> str:
+    name = f"{report_type}_{day}.csv"
+    m = manifest(report_type, day, data, control_field)
+    try:
+        r = upload(cfg["mis"]["url"], cfg["mis"]["api_key"], report_type, day, name, data, m)
+        return f"{report_type} {day}: {'already received' if r.get('duplicate') else 'sent'}, {r.get('processing')}"
     except ConnectionError as e:
         OUTBOX.mkdir(exist_ok=True)
         stem = f"{time.strftime('%Y%m%d-%H%M%S')}_{report_type}_{day}"
         (OUTBOX / f"{stem}.csv").write_bytes(data)
-        (OUTBOX / f"{stem}.json").write_text(json.dumps({"report_type": report_type, "date": day}))
+        (OUTBOX / f"{stem}.json").write_text(json.dumps({"report_type": report_type, "date": day, "manifest": m}))
         return f"{report_type} {day}: MIS not reachable ({e}); saved to outbox, will retry"
 
 
@@ -186,7 +220,8 @@ def flush_outbox(cfg) -> list[str]:
     for meta in sorted(OUTBOX.glob("*.json")) if OUTBOX.exists() else []:
         info, data = json.loads(meta.read_text()), meta.with_suffix(".csv").read_bytes()
         try:
-            upload(cfg["mis"]["url"], cfg["mis"]["api_key"], info["report_type"], info["date"], meta.stem + ".csv", data)
+            upload(cfg["mis"]["url"], cfg["mis"]["api_key"], info["report_type"], info["date"], meta.stem + ".csv", data,
+                   info.get("manifest"))
         except ConnectionError:
             out.append(f"outbox: still offline, {meta.stem} kept")
             break
@@ -236,24 +271,28 @@ def main(argv: list[str]) -> int:
             print(f"MIS: not reachable ({e})")
         return 0
 
-    jobs = {"sales": ("tally_sales", lambda: to_csv(sales_rows(ask_tally(tally, _envelope("MISSalesVouchers", SALES_TDL, day, company)), day),
+    jobs = {"sales": ("tally_sales", "amount", lambda: to_csv(sales_rows(ask_tally(tally, _envelope("MISSalesVouchers", SALES_TDL, day, company)), day),
                                                      ["voucher_no", "party", "amount"])),
-            "stock": ("tally_stock", lambda: to_csv(stock_rows(ask_tally(tally, _envelope("MISStockItems", STOCK_TDL, day, company))),
+            "stock": ("tally_stock", "closing_value", lambda: to_csv(stock_rows(ask_tally(tally, _envelope("MISStockItems", STOCK_TDL, day, company))),
                                                      ["item", "closing_qty", "closing_value"]))}
     chosen = ["sales", "stock"] if command == "run" else [command]
     if any(c not in jobs for c in chosen):
         print(__doc__)
         return 2
-    if not dry:
+    if dry:
+        for c in chosen:
+            sys.stdout.write(jobs[c][2]().decode("utf-8"))
+        return 0
+    try:
         for line in flush_outbox(cfg):
             print(line)
-    for c in chosen:
-        report_type, build = jobs[c]
-        data = build()
-        if dry:
-            sys.stdout.write(data.decode("utf-8"))
-        else:
-            print(send_or_queue(cfg, report_type, str(day), data))
+        for c in chosen:
+            report_type, control_field, build = jobs[c]
+            print(send_or_queue(cfg, report_type, str(day), build(), control_field))
+    except BaseException as e:  # Tally closed (SystemExit), file refused, a bug: MIS shows it, then it is raised as before
+        report_run(cfg, False, str(e) or type(e).__name__)
+        raise
+    report_run(cfg, True)
     return 0
 
 
