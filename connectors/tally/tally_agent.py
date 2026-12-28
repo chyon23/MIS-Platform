@@ -38,7 +38,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-VERSION = "1.1"
+VERSION = "1.2"
 HERE = Path(__file__).resolve().parent
 OUTBOX, FAILED = HERE / "outbox", HERE / "failed"
 
@@ -190,9 +190,26 @@ def manifest(report_type: str, day: str, data: bytes, control_field: str | None 
     return out
 
 
-def _post(mis_url: str, api_key: str, path: str, body: bytes, content_type: str) -> dict:
+_TOKENS: dict = {}  # api key -> (agent token, expires at), for this run
+
+
+def _auth(mis_url: str, api_key: str) -> dict:
+    """Swap the API key for a 30-minute token, so the key itself crosses the network once per run."""
+    held = _TOKENS.get(api_key)
+    if not held or held[1] < time.time() + 60:
+        try:
+            r = _send(mis_url, "/connector/token", b"", "application/json", {"X-API-Key": api_key})
+        except Rejected as e:
+            if str(e).startswith("404"):  # MIS older than tokens: keep sending the key
+                return {"X-API-Key": api_key}
+            raise
+        held = _TOKENS[api_key] = (r["access_token"], time.time() + r["expires_in"])
+    return {"Authorization": f"Bearer {held[0]}"}
+
+
+def _send(mis_url: str, path: str, body: bytes, content_type: str, auth: dict) -> dict:
     req = urllib.request.Request(f"{mis_url.rstrip('/')}{path}", data=body, method="POST",
-                                 headers={"Content-Type": content_type, "X-API-Key": api_key})
+                                 headers={"Content-Type": content_type, **auth})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read())
@@ -203,6 +220,10 @@ def _post(mis_url: str, api_key: str, path: str, body: bytes, content_type: str)
         raise ConnectionError(f"{e.code}: {detail}")
     except (urllib.error.URLError, OSError) as e:
         raise ConnectionError(str(e))
+
+
+def _post(mis_url: str, api_key: str, path: str, body: bytes, content_type: str) -> dict:
+    return _send(mis_url, path, body, content_type, _auth(mis_url, api_key))
 
 
 def report_run(cfg, ok: bool, error: str = "") -> None:

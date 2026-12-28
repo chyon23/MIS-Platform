@@ -52,13 +52,20 @@ class AgentParsing(unittest.TestCase):
 
 
 class FakeMis(BaseHTTPRequestHandler):
-    status = 201
+    status, tokens = 201, True  # tokens=False: an MIS from before agent tokens
     received = []
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path.endswith("/connector/token"):
+            out = json.dumps({"access_token": "tok-" + self.headers["X-API-Key"], "expires_in": 1800}).encode()
+            self.send_response(200 if FakeMis.tokens else 404)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         msg = email.message_from_bytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
-        FakeMis.received.append((self.headers["X-API-Key"], {p.get_param("name", header="content-disposition"): p.get_payload(decode=True)
+        FakeMis.received.append((self.headers["Authorization"] or self.headers["X-API-Key"], {p.get_param("name", header="content-disposition"): p.get_payload(decode=True)
                                                              for p in msg.get_payload()}))
         out = json.dumps({"processing": "accepted"}).encode()
         self.send_response(FakeMis.status)
@@ -93,7 +100,7 @@ class AgentOutbox(unittest.TestCase):
         self.assertIn("sent", tally_agent.flush_outbox(self.cfg)[0])
         key, fields = FakeMis.received[0]
         self.assertEqual((key, fields["report_type"], fields["business_date"], fields["file"]),
-                         ("mis_k_s", b"tally_sales", b"2026-12-10", b"voucher_no,amount\n1,5\n"))
+                         ("Bearer tok-mis_k_s", b"tally_sales", b"2026-12-10", b"voucher_no,amount\n1,5\n"))
         self.assertEqual(list(tally_agent.OUTBOX.glob("*")), [])
         tally_agent.send_or_queue(offline, "tally_stock", "2026-12-10", b"item\nA\n")
         FakeMis.status = 403  # MIS refuses: no point retrying, keep the file for a person to look at
@@ -113,6 +120,15 @@ class AgentOutbox(unittest.TestCase):
         fields = FakeMis.received[0][1]
         self.assertEqual(fields["idempotency_key"].decode(), m["idempotency_key"])  # a retry reuses the key
         self.assertEqual((fields["control_field"], fields["agent_version"]), (b"amount", tally_agent.VERSION.encode()))
+
+    def test_older_mis_without_tokens_gets_the_key(self):
+        tally_agent._TOKENS.clear()
+        FakeMis.tokens = False
+        try:
+            tally_agent.send_or_queue(self.cfg, "tally_sales", "2026-12-10", b"voucher_no,amount\n1,5\n")
+        finally:
+            FakeMis.tokens = True
+        self.assertEqual(FakeMis.received[0][0], "mis_k_s")
 
 
 def setUpModule():
@@ -184,6 +200,26 @@ class ConnectorApi(unittest.TestCase):
                                     params={"report_type": "tally_sales", "business_date": str(DAY)}).status_code, 401)  # cannot read
         bad = self.send(self.key, data=b"voucher_no,party,amount\n103,Cash,abc\n")
         self.assertEqual(bad.json()["processing"], "rejected")  # same validation as any branch upload
+
+    def test_agent_token(self):
+        t = self.c.post("/connector/token", headers={"X-API-Key": self.key}).json()
+        self.assertEqual((t["token_type"], t["expires_in"]), ("bearer", 1800))
+        bearer = {"Authorization": "Bearer " + t["access_token"]}
+        up = self.c.post("/connector/submissions", headers=bearer, files={"file": ("s.csv", b"voucher_no,party,amount\n301,Cash,10\n")},
+                         data={"report_type": "tally_sales", "business_date": str(DAY)})
+        self.assertEqual(up.status_code, 201, up.text)
+        self.assertEqual(self.c.post("/connector/token", headers=bearer).status_code, 401)        # a token cannot mint tokens
+        self.assertEqual(self.c.post("/connector/heartbeat", headers=self.h, json={"ok": True}).status_code, 401)  # user token
+        self.assertEqual(self.c.get("/connector/keys", headers=bearer).status_code, 401)         # agent token is not a login
+        from app import security
+        with mock.patch.object(security.time, "time", return_value=security.time.time() + 1801):
+            self.assertEqual(self.c.post("/connector/heartbeat", headers=bearer, json={"ok": True}).status_code, 401)
+        r = self.c.post("/connector/keys", headers=self.h, json={"name": "tok", "branch_id": self.b2, "report_types": ["tally_sales"]})
+        kid, k = r.json()["id"], r.json()["key"]
+        tb = {"Authorization": "Bearer " + self.c.post("/connector/token", headers={"X-API-Key": k}).json()["access_token"]}
+        self.assertEqual(self.c.post("/connector/heartbeat", headers=tb, json={"ok": True}).status_code, 200)
+        self.c.post(f"/connector/keys/{kid}/revoke", headers=self.h)
+        self.assertEqual(self.c.post("/connector/heartbeat", headers=tb, json={"ok": True}).status_code, 401)  # revoked at once
 
     def test_revoke_and_isolation(self):
         r = self.c.post("/connector/keys", headers=self.h, json={"name": "temp", "branch_id": self.b2, "report_types": ["tally_sales"]})

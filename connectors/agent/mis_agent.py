@@ -40,7 +40,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 HERE = Path(__file__).resolve().parent
 OUTBOX, FAILED = HERE / "outbox", HERE / "failed"
 SECRET_KEYS = ("api_key", "password", "auth_header")  # values `protect` encrypts; read back via _secret()
@@ -201,9 +201,26 @@ def manifest(report_type: str, day: str, data: bytes, control_field: str | None 
     return out
 
 
-def _post(cfg, path: str, body: bytes, content_type: str) -> dict:
-    req = urllib.request.Request(f"{cfg['mis']['url'].rstrip('/')}{path}", data=body, method="POST",
-                                 headers={"Content-Type": content_type, "X-API-Key": _secret(cfg["mis"], "api_key")})
+_TOKENS: dict = {}  # api key -> (agent token, expires at), for this run
+
+
+def _auth(mis_url: str, api_key: str) -> dict:
+    """Swap the API key for a 30-minute token, so the key itself crosses the network once per run."""
+    held = _TOKENS.get(api_key)
+    if not held or held[1] < time.time() + 60:
+        try:
+            r = _send(mis_url, "/connector/token", b"", "application/json", {"X-API-Key": api_key})
+        except Rejected as e:
+            if str(e).startswith("404"):  # MIS older than tokens: keep sending the key
+                return {"X-API-Key": api_key}
+            raise
+        held = _TOKENS[api_key] = (r["access_token"], time.time() + r["expires_in"])
+    return {"Authorization": f"Bearer {held[0]}"}
+
+
+def _send(mis_url: str, path: str, body: bytes, content_type: str, auth: dict) -> dict:
+    req = urllib.request.Request(f"{mis_url.rstrip('/')}{path}", data=body, method="POST",
+                                 headers={"Content-Type": content_type, **auth})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read())
@@ -214,6 +231,11 @@ def _post(cfg, path: str, body: bytes, content_type: str) -> dict:
         raise ConnectionError(f"{e.code}: {detail}")
     except (urllib.error.URLError, OSError) as e:
         raise ConnectionError(str(e))
+
+
+def _post(cfg, path: str, body: bytes, content_type: str) -> dict:
+    key = _secret(cfg["mis"], "api_key")
+    return _send(cfg["mis"]["url"], path, body, content_type, _auth(cfg["mis"]["url"], key))
 
 
 def upload(cfg, report_type: str, day: str, name: str, data: bytes, extra: dict) -> dict:

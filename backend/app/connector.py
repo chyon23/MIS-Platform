@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from . import audit
 from .db import tx
 from .deps import User, require
+from .security import AGENT_TOKEN_MINUTES, make_agent_token, read_agent_token
 from .files import MAX_BYTES, FileRejected
 from .parse import norm_header
 from .portal import STAFF, as_uuid, record_submission
@@ -51,7 +52,7 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def connector_key(x_api_key: str = Header(default="")) -> dict:
+def _static_key(x_api_key: str = Header(default="")) -> dict:
     """Key format: mis_<key id>_<secret>. Only the secret's hash is stored."""
     try:
         prefix, key_id, secret = x_api_key.split("_", 2)
@@ -63,6 +64,21 @@ def connector_key(x_api_key: str = Header(default="")) -> dict:
         key = cur.fetchone()
     if prefix != "mis" or not key or not hmac.compare_digest(key["secret_hash"], _hash(secret)):
         raise HTTPException(401, "Invalid API key")
+    return key
+
+
+def connector_key(x_api_key: str = Header(default=""), authorization: str = Header(default="")) -> dict:
+    """A short-lived agent token (Authorization: Bearer) or, for older agents, the API key itself."""
+    if authorization.lower().startswith("bearer "):
+        key_id, key = read_agent_token(authorization[7:].strip()), None
+        if key_id:
+            with tx() as cur:  # looked up every time, so revoking the key stops its tokens at once
+                cur.execute("SELECT * FROM api_key_lookup(%s)", (key_id,))
+                key = cur.fetchone()
+        if not key:
+            raise HTTPException(401, "Invalid or expired token")
+    else:
+        key = _static_key(x_api_key)
     with tx(key["tenant_id"]) as cur:
         cur.execute("UPDATE api_keys SET last_used_at = now() WHERE id = %s", (key["id"],))
     return key
@@ -178,6 +194,13 @@ class RunIn(BaseModel):
     ok: bool
     error: str | None = Field(None, max_length=500)
     agent_version: str | None = Field(None, max_length=40)
+
+
+@router.post("/token")
+def token(key: dict = Depends(_static_key)):
+    """Client-credentials exchange: the key's secret crosses the network once, uploads carry a token that expires."""
+    return {"access_token": make_agent_token(key["id"]), "token_type": "bearer",
+            "expires_in": AGENT_TOKEN_MINUTES * 60}
 
 
 @router.post("/heartbeat")

@@ -61,6 +61,31 @@ def read_token(token: str) -> dict | None:
         return None
 
 
+AGENT_TOKEN_MINUTES = 30
+
+
+def _agent_secret() -> bytes:
+    # Its own signing key, so an agent token can never pass as a user token or the other way round.
+    return hmac.new(_secret(), b"agent-token", hashlib.sha256).digest()
+
+
+def make_agent_token(key_id) -> str:
+    body = _b64(json.dumps({"key": str(key_id), "exp": int(time.time()) + AGENT_TOKEN_MINUTES * 60}).encode())
+    return f"{body}.{_b64(hmac.new(_agent_secret(), body.encode(), hashlib.sha256).digest())}"
+
+
+def read_agent_token(token: str) -> str | None:
+    """The API key id inside a valid, unexpired agent token."""
+    try:
+        body, sig = token.split(".")
+        if not hmac.compare_digest(sig, _b64(hmac.new(_agent_secret(), body.encode(), hashlib.sha256).digest())):
+            return None
+        claims = json.loads(_unb64(body))
+        return claims["key"] if claims["exp"] > time.time() else None
+    except (ValueError, KeyError):
+        return None
+
+
 def new_totp_secret() -> str:
     return base64.b32encode(secrets.token_bytes(20)).decode()
 

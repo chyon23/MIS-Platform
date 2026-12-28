@@ -30,7 +30,7 @@ Start every customer on way 1 so figures flow in days, while IT approves way 2 o
 
 ## Not offered yet
 
-Short-lived tokens, request signing and mTLS for agents; single sign-on (SSO); a dedicated database per customer;
+Request signing and mTLS for agents; single sign-on (SSO); a dedicated database per customer;
 ready adapters for SAP (built when the first SAP customer gives a test system). Details:
 [connector pipeline](CONNECTOR_PIPELINE.md), [general agent](../connectors/agent/README.md),
 [research](../research/INTEGRATION_ARCHITECTURE.md).

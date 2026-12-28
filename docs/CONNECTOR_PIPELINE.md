@@ -51,4 +51,7 @@ version, last run and error. A key with no successful upload or run for `silent_
 Outbound HTTPS only, from the customer's side. Keys are upload-only, scoped to listed report types and one branch
 (or the company), stored hashed, revocable at once, and audited on every use. MIS can never send an agent a query or
 a command. Rotation: create a new key, switch the agent, then revoke the old one (both work in between).
-Not yet: short-lived tokens, request signing and mTLS (planned for enterprise customers).
+Short-lived tokens: at the start of a run the agent swaps its key for a 30-minute token (`POST /connector/token`)
+and uploads with that, so the key itself crosses the network once per run. Revoking the key stops its tokens at once.
+Agents older than this, and servers older than this, fall back to sending the key.
+Not yet: request signing and mTLS (planned for enterprise customers).
