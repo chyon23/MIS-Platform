@@ -7,7 +7,10 @@
 AI never writes data on its own: only what the sender confirms is saved. Needs the company's AI mode 'content'.
 Voice: the recording goes to our own Whisper service (SPEECH_URL, docker service "speech"), never outside; its text
 then goes through the same reader. Photos and recordings are kept as evidence (their sha256 travel as "photos").
+Layouts: a photo of a form whose layout was saved (layouts.py) is read by our own OCR service first, with no AI and
+no cost. AI reads it only when no layout matches or the checks find a problem, and only if the company allows AI.
 """
+import difflib
 import csv
 import datetime as dt
 import io
@@ -20,7 +23,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from . import audit
+from . import audit, layouts
 from .ai import AiFailed, ask_json, numbers_in, require_ai, server_enabled, tenant_mode
 from .db import tx
 from .deps import User, require
@@ -133,7 +136,86 @@ def _unseen_numbers(rt: dict, rows: list[dict], text: str) -> list[dict]:
 @router.get("/enabled")
 def enabled(user: User = Depends(require("submitter", *STAFF))):
     with tx(user.tenant_id, user.id) as cur:
-        return {"enabled": server_enabled() and tenant_mode(cur) == "content", "voice": bool(os.environ.get("SPEECH_URL"))}
+        ai = _ai_on(cur)
+        cur.execute("SELECT count(*) AS n FROM layouts")
+        saved = layouts.enabled() and cur.fetchone()["n"] > 0
+        return {"enabled": ai or saved, "ai": ai, "layouts": saved, "voice": ai and bool(os.environ.get("SPEECH_URL"))}
+
+
+def _ai_on(cur) -> bool:
+    return server_enabled() and tenant_mode(cur) == "content"
+
+
+def _evidence(cur, user: User, images: list, recording: bytes) -> tuple[list[str], dt.date | None]:
+    """Store photos and recordings; and the date the same bytes were already confirmed once (a re-sent memo)."""
+    shas = [store(user.tenant_id, data) for _, data in images] + ([store(user.tenant_id, recording)] if recording else [])
+    if not shas:
+        return shas, None
+    cur.execute("SELECT min(created_at)::date AS d FROM audit_log WHERE action = 'chat.submitted'"
+                " AND details->'photos' ?| %s", (shas,))
+    return shas, cur.fetchone()["d"]
+
+
+def _match_products(cur, rt: dict, rows: list[dict]) -> list[dict]:
+    """OCR copies product names as printed or written: map a close match to its code, and ask the sender to look."""
+    field = next((f["name"] for f in rt["fields"] if f.get("lookup") == "sku"), None)
+    if not field:
+        return []
+    cur.execute("SELECT code, name FROM skus WHERE active")
+    skus = cur.fetchall()
+    codes = {s["code"].lower(): s["code"] for s in skus}
+    names = {s["name"].lower(): s["code"] for s in skus}
+    looked = []
+    for i, r in enumerate(rows):
+        value = (r.get(field) or "").strip().lower()
+        if not value or value in codes:
+            r[field] = codes.get(value, r.get(field))
+            continue
+        close = difflib.get_close_matches(value, list(names) + list(codes), n=1, cutoff=0.75)
+        if close:
+            r[field] = names.get(close[0]) or codes[close[0]]
+            looked.append({"row": i + 1, "field": field})
+    return looked
+
+
+def _read_by_layout(user: User, branch: str, images: list) -> dict | None:
+    """The draft from saved layouts, or None when AI should read instead (no match; or a problem and AI allowed)."""
+    with tx(user.tenant_id, user.id) as cur:
+        saved = layouts.layouts_for(cur, user.tenant_id)
+    if not saved:
+        return None
+    readings = [layouts.read_photo(data, saved) for _, data in images]  # outside a transaction: it takes seconds
+    ids = {r["template"] for r in readings}
+    if None in ids or len(ids) != 1:
+        return None
+    layout = next(t for t in saved if t["id"] in ids)
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT code, (now() AT TIME ZONE 'Asia/Dhaka')::date AS today FROM branches WHERE id = %s",
+                    (branch,))
+        b = cur.fetchone()
+        rt = next((t for t in _report_types(cur) if t["code"] == layout["report_type"]), None)
+        if not b or not rt:
+            return None
+        cur.execute("SELECT key_fields, rules FROM report_types WHERE code = %s", (rt["code"],))
+        rt.update(cur.fetchone())
+        names = {f["name"] for f in rt["fields"]}
+        rows, unclear = [], []
+        for reading in readings:
+            unclear += [{"row": u["row"] + len(rows), "field": u["field"]} for u in reading["unclear"] if u["field"] in names]
+            rows += [{k: v for k, v in r.items() if k in names} for r in reading["rows"]]
+        rows = rows[:MAX_ROWS]
+        unclear += [c for c in _match_products(cur, rt, rows) if c not in unclear]
+        _fill_line_numbers(rt, rows)
+        issues = _check(rt, rows, cur)
+        if issues and _ai_on(cur):
+            return None  # let the AI try; the sender still confirms whatever it reads
+        photo_shas, sent_before = _evidence(cur, user, images, b"")
+        audit.record(cur, user.tenant_id, user.id, "chat.read", f"branch:{b['code']}",
+                     {"report_type": rt["code"], "rows": len(rows), "photos": photo_shas, "layout": layout["name"]})
+        return {"report_type": rt["code"], "report_name": rt["name"], "business_date": str(b["today"]),
+                "fields": rt["fields"], "rows": rows, "issues": issues, "check": unclear,
+                "from_photo": True, "from_voice": False, "heard": "", "question": "", "photos": photo_shas,
+                "layout": layout["name"], "sent_before": str(sent_before) if sent_before else None}
 
 
 @router.post("/read")
@@ -159,6 +241,10 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
     if not text and not images and not recording:
         raise HTTPException(422, "Write a message or add a photo")
     branch = _branch(user, branch_id)
+    if images and not text and not recording and layouts.enabled():
+        draft = _read_by_layout(user, branch, images)
+        if draft:
+            return draft
     heard = ""
     if recording:
         with tx(user.tenant_id, user.id) as cur:
@@ -214,12 +300,7 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
                 schema, images, max_tokens=8000)
         except AiFailed as e:
             raise HTTPException(502, str(e))
-        photo_shas = [store(user.tenant_id, data) for _, data in images] + \
-            ([store(user.tenant_id, recording)] if recording else [])
-        # the same picture or recording, byte for byte, already confirmed once: a re-sent memo
-        cur.execute("SELECT min(created_at)::date AS d FROM audit_log WHERE action = 'chat.submitted'"
-                    " AND details->'photos' ?| %s", (photo_shas,))
-        sent_before = cur.fetchone()["d"] if photo_shas else None
+        photo_shas, sent_before = _evidence(cur, user, images, recording)
         audit.record(cur, user.tenant_id, user.id, "chat.read", f"branch:{b['code']}",
                      {"report_type": out["report_type"], "rows": len(out["rows"]), "photos": photo_shas})
         rt = next((t for t in types if t["code"] == out["report_type"]), None)

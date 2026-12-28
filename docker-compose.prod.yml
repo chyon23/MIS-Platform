@@ -67,6 +67,13 @@ services:
     tmpfs: [/tmp]
     networks: [speech]               # internal network: no way out to the internet
 
+  ocr:                                # layout OCR for photos of saved forms; photos never leave the server
+    build: ./ocr
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    networks: [speech]               # same internal network: no way out to the internet
+
   web:                                # the only service reachable from outside
     build: ./frontend
     restart: unless-stopped

@@ -35,5 +35,14 @@ services:
     tmpfs: [/tmp]
     dns: [127.0.0.1]               # no name lookups, so it cannot reach anything on the internet
 
+  ocr:
+    build: ./ocr                   # layout OCR (OpenCV + Tesseract) for photos of forms saved once; no AI
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5007:5007"      # local only; the API calls it
+    read_only: true
+    tmpfs: [/tmp]
+    dns: [127.0.0.1]
+
 volumes:
   mis_pgdata:

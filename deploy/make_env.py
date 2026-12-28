@@ -26,6 +26,7 @@ TOKEN_SECRET={secrets.token_urlsafe(48)}
 TOKEN_TTL_MINUTES=480
 PDF_RENDERER_URL=http://pdf:5005
 SPEECH_URL=http://speech:5006
+OCR_URL=http://ocr:5007
 STORAGE_DIR=/data/storage
 MAX_UPLOAD_MB=10
 ANCHOR_FILE=/data/anchors/audit-anchors.jsonl

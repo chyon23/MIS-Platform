@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { AiStatus, api, Branch, download, FieldSpec, getAiStatus, Issue, Me, ReportType, Role } from "./api";
 import { issueText, serverText, useT } from "./i18n";
+import { Layouts } from "./Layouts";
 
 type Msg = { kind: string; text: string } | null;
 interface BranchRow extends Branch { intake_token?: string; intake_address?: string }
@@ -921,6 +922,7 @@ export function Setup({ me, onReportTypesChanged, onGoto }: { me: Me; onReportTy
       <ReportTypes key={`rt${typesVersion}`} onChanged={onReportTypesChanged} />
       <Branches key={`b${typesVersion}`} />
       {me.role === "admin" && <Users key={`u${typesVersion}`} me={me} />}
+      <Layouts key={`l${typesVersion}`} />
       {me.role === "admin" && <Connectors key={`c${typesVersion}`} onTypesChanged={typesChanged} />}
       {me.role === "admin" && <FeedKeys key={`f${typesVersion}`} />}
       {me.role === "admin" && <MorningSummary />}

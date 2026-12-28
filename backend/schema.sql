@@ -575,3 +575,25 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS silent_hours int NOT NULL DEFAULT 
 GRANT UPDATE (agent_version, last_run_at, last_run_ok, last_error, last_ok_at) ON api_keys TO mis_app;
 -- Company keys (no branch): an agent next to a central ERP sends every branch's rows with a `branch` column.
 ALTER TABLE api_keys ALTER COLUMN branch_id DROP NOT NULL;
+
+-- Saved paper layouts (an invoice, memo or challan form): a photo of that form is read by the OCR service from the
+-- marked boxes, without AI. spec: {"fields": [{name, box, after?, before?}], "table": {...}, "first_row_only": [...]}.
+CREATE TABLE IF NOT EXISTS layouts (
+    id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id     uuid NOT NULL REFERENCES tenants(id),
+    name          text NOT NULL,
+    report_type   text NOT NULL,
+    sample_sha256 text NOT NULL,
+    spec          jsonb NOT NULL,
+    created_by    uuid REFERENCES users(id),
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, name)
+);
+ALTER TABLE layouts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE layouts FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON layouts;
+CREATE POLICY tenant_isolation ON layouts
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+GRANT SELECT, INSERT, DELETE ON layouts TO mis_app;
+GRANT UPDATE (name, spec) ON layouts TO mis_app;

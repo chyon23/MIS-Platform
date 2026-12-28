@@ -5,7 +5,7 @@ import { issueText, serverText, useT } from "./i18n";
 interface Draft {
   report_type: string | null; report_name?: string; business_date?: string; fields?: FieldSpec[];
   rows?: Record<string, string>[]; issues?: Issue[]; check?: { row: number; field: string }[];
-  from_photo?: boolean; from_voice?: boolean; heard?: string; question: string; photos: string[]; sent_before?: string | null;
+  from_photo?: boolean; from_voice?: boolean; heard?: string; question: string; photos: string[]; sent_before?: string | null; layout?: string;
 }
 
 /** Report by message or photo: the AI fills the report, the sender checks every value, nothing is saved before Send. */
@@ -142,6 +142,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
           </p>
           {draft.sent_before && <p className="msg error" role="alert">{t.chatSentBefore.replace("{date}", draft.sent_before)}</p>}
           {draft.heard && <p className="muted">{t.chatHeard}: “{draft.heard}”</p>}
+          {draft.layout && <p className="muted">{t.chatByLayout(draft.layout)}</p>}
           {draft.question && <p className="msg late" role="status">{draft.question}</p>}
           <p className="muted">{draft.from_photo ? t.chatCheckPhoto : draft.from_voice ? t.chatCheckVoice : t.chatCheckText}</p>
           <p className={toLook ? "msg late" : "msg ok"} role="status">

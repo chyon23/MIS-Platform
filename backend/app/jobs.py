@@ -222,6 +222,7 @@ def purge_files(now: dt.datetime | None = None) -> list[dict]:
                               AND NOT EXISTS (SELECT 1 FROM submissions k WHERE k.sha256 = s.sha256 AND k.id <> s.id
                                                AND (k.received_at >= %(cut)s OR k.processing = 'needs_mapping'))
                               AND NOT EXISTS (SELECT 1 FROM report_runs r WHERE s.sha256 IN (r.sha256, r.pdf_sha256))
+                              AND NOT EXISTS (SELECT 1 FROM layouts l WHERE l.sample_sha256 = s.sha256)
                             FOR UPDATE""", {"cut": cutoff})
             rows = cur.fetchall()
             if not rows:

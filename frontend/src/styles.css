@@ -319,3 +319,13 @@ tr.missing td, tr.rejected td { background: #fcf1ea; }
 .wizard-steps li.done button { color: var(--on_time); }
 .wizard-steps li.current button { color: var(--orange); font-weight: 700; text-decoration: underline; }
 td.agent-health { white-space: normal; min-width: 11rem; max-width: 16rem; overflow-wrap: anywhere; }
+.layout-marker { position: relative; max-width: 720px; cursor: crosshair; user-select: none; border: 1px solid var(--line); }
+.layout-marker img { display: block; width: 100%; }
+.layout-marker .mark { position: absolute; border: 2px solid #1f5fa8; background: rgba(31, 95, 168, 0.08); }
+.layout-marker .mark.table { border-color: #2e7d32; background: rgba(46, 125, 50, 0.06); }
+.layout-marker .mark.column { border-style: dashed; border-color: #b26a00; background: none; }
+.layout-marker .mark.drawing { border-style: dotted; }
+.layout-marker .mark span { position: absolute; top: -1.3em; left: 0; font-size: 0.7rem; background: #fff; padding: 0 3px; white-space: nowrap; }
+.layout-item { padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
+.layout-marks { font-size: 0.85rem; }
+td.check { background: var(--late-bg); }
