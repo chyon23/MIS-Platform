@@ -104,7 +104,11 @@ backups and backup key. Nothing is shared with other customers.
 
 ## Notes
 
-- Requirements: 2 CPU, 4 GB RAM, 20 GB disk is enough for a pilot (Estimate). Add about 2 GB RAM for ClamAV.
+- Requirements (Estimate, not measured): 4 CPU, 8 GB RAM, 30 GB disk for a pilot with everything on.
+  Rough RAM per part: Whisper voice 2-3 GB, ClamAV 2 GB, Postgres + API + site 1 GB, OCR 0.5 GB.
+  Without voice, 2 CPU and 4 GB is enough. On a Linux VPS the containers share the server's RAM directly;
+  on Windows/Mac, Docker Desktop gets only part of it (raise `memory=` in `.wslconfig`).
+  Check real use with `docker stats` after the first week.
 - The API never gets the database owner password; only `db`, `migrate` and `scheduler` read `.env.owner`.
 - Demo data (for a trial install only, never with real customers):
   `docker compose -f docker-compose.prod.yml run --rm migrate python -m app.seed_companies`
