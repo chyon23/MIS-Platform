@@ -183,7 +183,11 @@ already run (FastAPI, PostgreSQL with row-level security, Docker).
 
 ---
 
-## 8. Implementation plan (not started; for approval)
+## 8. Implementation plan
+
+**Status 2026-12-28:** steps 1–4 are built: company keys, the general agent (`connectors/agent`: folder, HTTP/OData,
+SQL views pinned by hash), agent health with silent-agent alerts, DPAPI-encrypted secrets and key rotation; plus
+the upload manifest and idempotency key from the review. Steps 5–6 wait for a real customer.
 
 | Step | Work | Size |
 |---|---|---|

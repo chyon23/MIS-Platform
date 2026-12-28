@@ -213,6 +213,46 @@ class ConnectorApi(unittest.TestCase):
         keys = {k["id"]: k for k in self.c.get("/connector/keys", headers=self.h).json()}
         self.assertEqual(keys[self.key_id]["agent_version"], "1.1")
 
+    def test_company_key_splits_rows_by_branch(self):
+        r = self.c.post("/connector/keys", headers=self.h, json={"name": "Central ERP", "report_types": ["tally_sales"]})
+        self.assertEqual(r.status_code, 201, r.text)
+        key = r.json()["key"]
+        data = b"branch,voucher_no,party,amount\nT1,301,A,10\nT2,302,B,20\nT1,303,C,5\n"
+
+        def post(body, extra=None):
+            return self.c.post("/connector/submissions", headers={"X-API-Key": key}, files={"file": ("all.csv", body)},
+                               data={"report_type": "tally_sales", "business_date": "2026-12-09", **(extra or {})})
+        first = post(data, {"idempotency_key": "erp:1", "row_count": "3", "control_field": "amount", "control_total": "35"})
+        self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual([x["processing"] for x in first.json()["submissions"]], ["accepted", "accepted"])
+        subs = self.c.get("/submissions", headers=self.h, params={"report_type": "tally_sales", "business_date": "2026-12-09"}).json()
+        self.assertEqual(sorted(x["branch"] for x in subs), ["T1", "T2"])
+        again = post(data, {"idempotency_key": "erp:1"})
+        self.assertEqual((again.status_code, again.json()["duplicate"]), (200, True))
+        self.assertIn("XX", post(b"branch,voucher_no,amount\nXX,1,1\n").json()["detail"])  # unknown branch: nothing lands
+        self.assertEqual(post(b"voucher_no,amount\n1,1\n").status_code, 422)  # no branch column
+        keys = self.c.get("/connector/keys", headers=self.h).json()
+        self.assertIsNone(next(k for k in keys if k["name"] == "Central ERP")["branch_code"])
+
+    def test_other_company_cannot_open_our_files(self):
+        sub = self.send(self.key).json()["id"]
+        self.assertEqual(self.c.get(f"/submissions/{sub}/file", headers=self.h).status_code, 200)
+        self.assertEqual(self.c.get(f"/submissions/{sub}/file", headers=self.other).status_code, 404)
+
+    def test_silent_alert_goes_only_to_its_own_company(self):
+        import psycopg2
+        from app import jobs
+        mine = self.c.post("/connector/keys", headers=self.h, json={"name": "ours", "branch_id": self.b1,
+                                                                     "report_types": ["tally_sales"], "silent_hours": 1}).json()["id"]
+        ob = self.c.post("/branches", headers=self.other, json={"code": "O1", "name": "O one"}).json()["id"]
+        self.c.post("/connector/tally-setup", headers=self.other)
+        theirs = self.c.post("/connector/keys", headers=self.other, json={"name": "theirs", "branch_id": ob,
+                                                                           "report_types": ["tally_sales"], "silent_hours": 1}).json()["id"]
+        with psycopg2.connect(OWNER) as conn, conn.cursor() as cur:
+            cur.execute("UPDATE api_keys SET created_at = now() - interval '2 hours' WHERE id IN (%s, %s)", (mine, theirs))
+        sent = {a["key"]: a["to"] for a in jobs.silent_agents()}
+        self.assertEqual((sent[mine], sent[theirs]), (["admin@tl.test"], ["admin@ot.test"]))
+
     def test_heartbeat_and_silent_alert(self):
         import psycopg2
         from app import jobs

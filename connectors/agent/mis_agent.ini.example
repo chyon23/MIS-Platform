@@ -1,0 +1,44 @@
+; MIS Platform general agent. Copy to mis_agent.ini, fill in, then run:  python mis_agent.py protect
+; (encrypts api_key, password and auth_header for this Windows account; nothing else can read them).
+
+[mis]
+url = https://mis.example.com/api
+; From MIS Setup > Connectors. A branch key sends for one branch; a company key ("All branches") needs a
+; `branch` column with the branch codes in every job's data.
+api_key = mis_...
+; Which day to send: today minus this many days (1 = yesterday, for a nightly run after closing).
+days_back = 1
+
+; ---- one section per report: [job:<name>] ----
+
+; 1) A file the ERP exports every night ({date} = 2026-12-27, {date_compact} = 20261227).
+[job:sales]
+report_type = sales
+source = folder
+path = C:\exports\sales_{date}.csv
+control_field = amount
+
+; 2) A read-only web API (OData / REST returning JSON). `items` is where the rows are (OData v4: value).
+;    `columns` picks and renames: SourceName:field_name. The API user should have read rights only.
+[job:stock]
+report_type = stock
+source = http
+url = https://erp.local/odata/StockSnapshot?$filter=Date eq {date}&$select=Plant,Material,Qty,Value
+items = value
+columns = Plant:branch, Material:item, Qty:closing_qty, Value:closing_value
+auth_header = Authorization: Basic dXNlcjpwYXNz
+control_field = closing_value
+
+; 3) A fixed query on read-only views (best: a read replica or a nightly reporting copy).
+;    Only this file runs, and only while its sha256 matches: after IT reviews it, run
+;      python mis_agent.py hash queries\headcount.sql
+;    and paste the result below. `?` in the query is replaced by the day (bound, not pasted into the SQL).
+;    Needs: pip install pyodbc, and an ODBC driver for the database.
+[job:headcount]
+report_type = headcount
+source = sql
+dsn = DRIVER={ODBC Driver 18 for SQL Server};SERVER=erp-replica;DATABASE=hr;UID=mis_ro;Encrypt=yes
+password = change-me
+sql_file = queries\headcount.sql
+sql_sha256 = paste-the-hash-here
+max_rows = 50000

@@ -415,7 +415,7 @@ function NewReportType({ fresh, setFresh, run, onCreated }: {
 }
 
 interface ApiKey {
-  id: string; name: string; branch_code: string; report_types: string[]; created_at: string;
+  id: string; name: string; branch_code: string | null; report_types: string[]; created_at: string;
   last_used_at: string | null; revoked_at: string | null; created_by: string | null;
   agent_version: string | null; last_run_at: string | null; last_run_ok: boolean | null; last_error: string | null;
   silent: boolean; silent_hours: number;
@@ -442,7 +442,8 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
     e.preventDefault();
     setError("");
     try {
-      const body = { ...form, report_types: form.report_types.filter((c) => types.some((x) => x.code === c)) };
+      const body = { ...form, branch_id: form.branch_id || null,
+                     report_types: form.report_types.filter((c) => types.some((x) => x.code === c)) };
       const r = await api<{ key: string }>("/connector/keys", { method: "POST", body: JSON.stringify(body) });
       setNewKey(r.key);
       setForm({ ...form, name: "" });
@@ -468,7 +469,7 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
           <tbody>
             {keys.map((k) => (
               <tr key={k.id} className={k.revoked_at ? "inactive" : ""}>
-                <td>{k.name}</td><td>{k.branch_code}</td><td><small>{k.report_types.join(", ")}</small></td>
+                <td>{k.name}</td><td>{k.branch_code ?? <small>{t.allBranches}</small>}</td><td><small>{k.report_types.join(", ")}</small></td>
                 <td>{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—"}</td>
                 <td className="agent-health">
                   {k.silent && <span className="badge missing" title={t.agentSilentHelp(k.silent_hours)}>{t.agentSilent}</span>}{" "}
@@ -496,9 +497,11 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
           <label>{t.branch}
             <select value={form.branch_id} onChange={(e) => setForm({ ...form, branch_id: e.target.value })}>
               {branches.map((b) => <option key={b.id} value={b.id}>{b.code} · {b.name}</option>)}
+              <option value="">{t.companyKey}</option>
             </select>
           </label>
         </div>
+        {form.branch_id === "" && <p className="muted">{t.companyKeyHelp}</p>}
         <fieldset className="who">
           <legend>{t.mayUpload}</legend>
           {types.map((x) => (

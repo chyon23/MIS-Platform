@@ -1,6 +1,8 @@
-"""Connectors: agents (like the Tally agent on a customer's PC) send files with a branch-scoped API key.
+"""Connectors: agents (like the Tally agent on a customer's PC) send files with an upload-only API key.
 
-A key can only upload the report types it lists, for its one branch, and nothing else: it cannot read data.
+A key can only upload the report types it lists, and nothing else: it cannot read data. A branch key sends for its
+one branch. A company key (no branch) is for an agent next to a central ERP: its CSV has a `branch` column with
+branch codes, and each branch's rows become that branch's submission.
 Uploads go through exactly the same checks, mapping, validation and audit as a branch upload.
 
 An agent may add a manifest to each upload (sha256, row count, a column total): if the file that arrived does not
@@ -19,6 +21,7 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -81,27 +84,69 @@ async def upload(report_type: str = Form(...), business_date: dt.date = Form(...
                                   ("control_total", control_total), ("agent_version", agent_version)) if v is not None}
     try:
         with tx(key["tenant_id"]) as cur:
-            if idempotency_key:
-                cur.execute("SELECT id, sha256, processing FROM submissions WHERE branch_id = %s AND idem_key = %s",
-                            (key["branch_id"], idempotency_key))
-                first = cur.fetchone()
-                if first:
-                    if first["sha256"] != hashlib.sha256(data).hexdigest():
-                        raise HTTPException(409, "This idempotency key was already used for different data")
-                    return JSONResponse({"id": str(first["id"]), "sha256": first["sha256"],
-                                         "processing": first["processing"], "duplicate": True})
-            _ensure_mapping(cur, key, report_type, data)
-            result = record_submission(cur, key["tenant_id"], None, key["branch_id"], report_type, business_date,
-                                       file.filename or "connector.csv", data, "connector", idempotency_key)
-            # a concurrent twin is refused by the unique index (500); the agent retries and gets the first receipt
+            parts = [(key["branch_id"], None, data)] if key["branch_id"] else _split_by_branch(cur, data)
+            results = []
+            for branch_id, code, part in parts:  # one transaction: all branches land, or none
+                idem = f"{idempotency_key}:{code}" if idempotency_key and code else idempotency_key
+                results.append(_receive(cur, key, branch_id, report_type, business_date, file.filename, part, idem))
             cur.execute("UPDATE api_keys SET last_ok_at = now(), agent_version = coalesce(%s, agent_version)"
                         " WHERE id = %s", (agent_version, key["id"]))
             audit.record(cur, key["tenant_id"], None, "connector.upload", f"api_key:{key['id']}",
-                         {"report_type": report_type, "date": str(business_date), "submission": result["id"],
-                          "idempotency_key": idempotency_key, "manifest": manifest})
-            return {**result, "duplicate": False}
+                         {"report_type": report_type, "date": str(business_date),
+                          "submissions": [r["id"] for r in results], "idempotency_key": idempotency_key,
+                          "manifest": manifest})
     except FileRejected as e:
         raise HTTPException(422, str(e))
+    duplicate = all(r["duplicate"] for r in results)
+    if key["branch_id"]:
+        return JSONResponse(jsonable_encoder(results[0]), status_code=200 if duplicate else 201)
+    return JSONResponse(jsonable_encoder({"submissions": results, "duplicate": duplicate}), status_code=200 if duplicate else 201)
+
+
+def _receive(cur, key: dict, branch_id, report_type: str, business_date: dt.date, filename: str | None,
+             data: bytes, idem: str | None) -> dict:
+    """One branch's file: the first receipt again for a repeat, else through the normal pipeline."""
+    if idem:
+        cur.execute("SELECT id, sha256, processing FROM submissions WHERE branch_id = %s AND idem_key = %s",
+                    (branch_id, idem))
+        first = cur.fetchone()
+        if first:
+            if first["sha256"] != hashlib.sha256(data).hexdigest():
+                raise HTTPException(409, "This idempotency key was already used for different data")
+            return {"id": str(first["id"]), "sha256": first["sha256"], "processing": first["processing"],
+                    "duplicate": True}
+    _ensure_mapping(cur, key, branch_id, report_type, data)
+    # a concurrent twin is refused by the unique index (500); the agent retries and gets the first receipt
+    result = record_submission(cur, key["tenant_id"], None, branch_id, report_type, business_date,
+                               filename or "connector.csv", data, "connector", idem)
+    return {**result, "duplicate": False}
+
+
+def _split_by_branch(cur, data: bytes) -> list[tuple]:
+    """Company key: one CSV per branch code in the `branch` column (header kept, rows in their original order)."""
+    try:
+        reader = csv.reader(io.StringIO(data.decode("utf-8-sig")))
+        header = next(reader)
+        rows = [r for r in reader if any(cell.strip() for cell in r)]
+    except (UnicodeDecodeError, csv.Error, StopIteration):
+        raise FileRejected("A company key needs a UTF-8 CSV with a 'branch' column")
+    col = next((i for i, h in enumerate(header) if norm_header(h) == "branch"), None)
+    if col is None:
+        raise FileRejected("A company key needs a 'branch' column with the branch codes")
+    groups: dict[str, list] = {}
+    for row in rows:
+        groups.setdefault(row[col].strip() if col < len(row) else "", []).append(row)
+    cur.execute("SELECT id, code FROM branches WHERE code = ANY(%s)", (list(groups),))
+    ids = {r["code"]: r["id"] for r in cur.fetchall()}
+    unknown = sorted(c for c in groups if c not in ids)
+    if unknown:
+        raise FileRejected("Unknown branch code(s): " + ", ".join(repr(c) for c in unknown[:10]))
+    out = []
+    for code, group in sorted(groups.items()):
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="\n").writerows([header, *group])
+        out.append((ids[code], code, buf.getvalue().encode("utf-8")))
+    return out
 
 
 def manifest_problem(data: bytes, sha256: str | None, row_count: int | None, control_field: str | None,
@@ -149,13 +194,13 @@ def heartbeat(body: RunIn, key: dict = Depends(connector_key)):
     return {"recorded": True}
 
 
-def _ensure_mapping(cur, key: dict, report_type: str, data: bytes) -> None:
+def _ensure_mapping(cur, key: dict, branch_id, report_type: str, data: bytes) -> None:
     """The agent's CSV header uses the field names, so the first upload can set its own format (audited)."""
     cur.execute("SELECT id, fields FROM report_types WHERE code = %s", (report_type,))
     rt = cur.fetchone()
     if not rt:
         raise FileRejected(f"Unknown report type '{report_type}'")
-    cur.execute("SELECT 1 FROM mappings WHERE branch_id = %s AND report_type_id = %s", (key["branch_id"], rt["id"]))
+    cur.execute("SELECT 1 FROM mappings WHERE branch_id = %s AND report_type_id = %s", (branch_id, rt["id"]))
     if cur.fetchone():
         return
     try:
@@ -167,8 +212,8 @@ def _ensure_mapping(cur, key: dict, report_type: str, data: bytes) -> None:
     if not columns:
         return
     cur.execute("INSERT INTO mappings (tenant_id, branch_id, report_type_id, version, sheet, header_row, columns)"
-                " VALUES (%s, %s, %s, 1, NULL, 1, %s)", (key["tenant_id"], key["branch_id"], rt["id"], json.dumps(columns)))
-    audit.record(cur, key["tenant_id"], None, "mapping.saved", f"mapping:{key['branch_id']}:{report_type}:v1",
+                " VALUES (%s, %s, %s, 1, NULL, 1, %s)", (key["tenant_id"], branch_id, rt["id"], json.dumps(columns)))
+    audit.record(cur, key["tenant_id"], None, "mapping.saved", f"mapping:{branch_id}:{report_type}:v1",
                  {"columns": columns, "by": f"api_key:{key['id']}"})
 
 
@@ -176,7 +221,7 @@ def _ensure_mapping(cur, key: dict, report_type: str, data: bytes) -> None:
 
 class KeyIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    branch_id: str
+    branch_id: str | None = None  # None: company key, the branch comes from each row's `branch` column
     report_types: list[str] = Field(min_length=1, max_length=20)
     silent_hours: int = Field(26, ge=1, le=720)
 
@@ -187,18 +232,18 @@ def list_keys(user: User = Depends(require("admin"))):
         cur.execute("SELECT k.id, k.name, b.code AS branch_code, k.report_types, k.created_at, k.last_used_at,"
                     " k.revoked_at, u.email AS created_by, k.agent_version, k.last_run_at, k.last_run_ok, k.last_error,"
                     " k.last_ok_at, k.silent_hours, (k.revoked_at IS NULL AND coalesce(k.last_ok_at, k.created_at)"
-                    "   < now() - make_interval(hours => k.silent_hours)) AS silent FROM api_keys k JOIN branches b ON b.id = k.branch_id"
+                    "   < now() - make_interval(hours => k.silent_hours)) AS silent FROM api_keys k LEFT JOIN branches b ON b.id = k.branch_id"
                     " LEFT JOIN users u ON u.id = k.created_by ORDER BY k.revoked_at IS NOT NULL, k.created_at DESC")
         return cur.fetchall()
 
 
 @router.post("/keys", status_code=201)
 def create_key(body: KeyIn, user: User = Depends(require("admin"))):
-    branch_id = as_uuid(body.branch_id, "branch")
+    branch_id = as_uuid(body.branch_id, "branch") if body.branch_id else None
     secret = secrets.token_urlsafe(32)
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("SELECT 1 FROM branches WHERE id = %s", (branch_id,))
-        if not cur.fetchone():
+        if branch_id and not cur.fetchone():
             raise HTTPException(422, "Unknown branch")
         cur.execute("SELECT count(*) AS n FROM report_types WHERE code = ANY(%s)", (body.report_types,))
         if cur.fetchone()["n"] != len(set(body.report_types)):

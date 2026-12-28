@@ -62,8 +62,8 @@ def silent_agents() -> list[dict]:
     sent = []
     for tenant_id in _tenant_ids():
         with tx(tenant_id) as cur:
-            cur.execute("SELECT k.id, k.name, b.code AS branch, coalesce(k.last_ok_at, k.created_at) AS seen,"
-                        " k.last_error FROM api_keys k JOIN branches b ON b.id = k.branch_id"
+            cur.execute("SELECT k.id, k.name, coalesce(b.code, 'all branches') AS branch, coalesce(k.last_ok_at, k.created_at) AS seen,"
+                        " k.last_error FROM api_keys k LEFT JOIN branches b ON b.id = k.branch_id"
                         " WHERE k.revoked_at IS NULL"
                         " AND coalesce(k.last_ok_at, k.created_at) < now() - make_interval(hours => k.silent_hours)")
             for k in cur.fetchall():

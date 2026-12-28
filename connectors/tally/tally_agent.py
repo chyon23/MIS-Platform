@@ -19,8 +19,10 @@ Commands:
   check                       test the connection to Tally and to MIS
   run [--date YYYY-MM-DD]     send sales and closing stock for the date (default: today)
   sales | stock [--date ...]  send only one of them
+  protect                     encrypt the API key in tally_agent.ini with Windows DPAPI (this account, this PC)
   add --dry-run to print the CSV instead of sending it.
 """
+import base64
 import configparser
 import csv
 import datetime as dt
@@ -39,6 +41,29 @@ from pathlib import Path
 VERSION = "1.1"
 HERE = Path(__file__).resolve().parent
 OUTBOX, FAILED = HERE / "outbox", HERE / "failed"
+
+
+# ---------- Windows DPAPI (same as connectors/agent/mis_agent.py; each agent stays one file to copy) ----------
+
+def _dpapi(data: bytes, encrypt: bool) -> bytes:
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), Blob()
+    fn = ctypes.windll.crypt32.CryptProtectData if encrypt else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):  # 0x1: no UI
+        raise OSError("Windows could not " + ("encrypt" if encrypt else "decrypt (another user or PC?)"))
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+def unprotect(value: str) -> str:
+    return _dpapi(base64.b64decode(value[6:]), False).decode() if value.startswith("dpapi:") else value
 
 
 # ---------- talking to Tally ----------
@@ -239,11 +264,24 @@ def flush_outbox(cfg) -> list[str]:
 
 # ---------- command line ----------
 
-def load_config(path: Path = HERE / "tally_agent.ini") -> configparser.ConfigParser:
-    cfg = configparser.ConfigParser()
+def load_config(path: Path = HERE / "tally_agent.ini", decrypt: bool = True) -> configparser.ConfigParser:
+    cfg = configparser.ConfigParser(interpolation=None)
     if not cfg.read(path, encoding="utf-8"):
         raise SystemExit(f"Missing {path.name}: copy tally_agent.ini.example and fill it in")
+    if decrypt:
+        cfg["mis"]["api_key"] = unprotect(cfg["mis"].get("api_key", ""))
     return cfg
+
+
+def protect_file(path: Path = HERE / "tally_agent.ini") -> bool:
+    cfg = load_config(path, decrypt=False)
+    key = cfg["mis"].get("api_key", "")
+    if not key or key.startswith("dpapi:"):
+        return False
+    cfg["mis"]["api_key"] = "dpapi:" + base64.b64encode(_dpapi(key.encode(), True)).decode()
+    with path.open("w", encoding="utf-8") as f:
+        cfg.write(f)
+    return True
 
 
 def main(argv: list[str]) -> int:
@@ -257,6 +295,9 @@ def main(argv: list[str]) -> int:
         day = dt.date.fromisoformat(args[i + 1])
         del args[i:i + 2]
     command = args[0] if args else "run"
+    if command == "protect":
+        print("API key encrypted for this Windows account" if protect_file() else "Nothing to encrypt")
+        return 0
     cfg = load_config()
     tally, company = cfg["tally"].get("url", "http://localhost:9000"), cfg["tally"].get("company", "")
 

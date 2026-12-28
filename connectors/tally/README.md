@@ -18,7 +18,9 @@ TallyPrime (XML server, port 9000)  <- tally_agent.py -> /api/connector/submissi
   does not match, and an idempotency key makes a retry return the first receipt instead of counting twice.
 - After each run it reports "worked" or the error, so MIS Setup shows the agent's health and emails the admins
   when it has sent nothing successfully for 26 hours (changeable per key).
+- The key in `tally_agent.ini` is encrypted by `protect` (Windows DPAPI): copying the file to another PC is useless.
 - To stop it: disable the scheduled task. To cut it off from MIS: revoke its key in Setup.
+  To rotate the key: create a new one, put it in the ini (`protect` again), check a run, then revoke the old one.
 
 ## In MIS (admin, once per Tally PC)
 
@@ -31,7 +33,8 @@ TallyPrime (XML server, port 9000)  <- tally_agent.py -> /api/connector/submissi
 
 1. Install Python 3.10 or newer (python.org; tick "Add to PATH"). No other packages are needed.
 2. Copy `tally_agent.py` and `tally_agent.ini.example` to a folder, e.g. `C:\mis-agent\`.
-3. Rename `tally_agent.ini.example` to `tally_agent.ini` and fill in the MIS address (ending in `/api`) and the key.
+3. Rename `tally_agent.ini.example` to `tally_agent.ini` and fill in the MIS address (ending in `/api`) and the key. Then run
+   `python tally_agent.py protect`: the key is encrypted with Windows DPAPI, readable only by this Windows account.
 4. In TallyPrime: **F1 Help > Settings > Connectivity**: set "TallyPrime acts as" to **Server** (or Both), port **9000**.
    Keep the company open in Tally when the agent runs.
 5. Test:

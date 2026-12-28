@@ -573,3 +573,5 @@ ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_error text;
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS last_ok_at timestamptz;
 ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS silent_hours int NOT NULL DEFAULT 26 CHECK (silent_hours BETWEEN 1 AND 720);
 GRANT UPDATE (agent_version, last_run_at, last_run_ok, last_error, last_ok_at) ON api_keys TO mis_app;
+-- Company keys (no branch): an agent next to a central ERP sends every branch's rows with a `branch` column.
+ALTER TABLE api_keys ALTER COLUMN branch_id DROP NOT NULL;
