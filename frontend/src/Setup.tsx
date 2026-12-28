@@ -470,7 +470,7 @@ function Connectors({ onTypesChanged }: { onTypesChanged: () => void }) {
               <tr key={k.id} className={k.revoked_at ? "inactive" : ""}>
                 <td>{k.name}</td><td>{k.branch_code}</td><td><small>{k.report_types.join(", ")}</small></td>
                 <td>{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—"}</td>
-                <td>
+                <td className="agent-health">
                   {k.silent && <span className="badge missing" title={t.agentSilentHelp(k.silent_hours)}>{t.agentSilent}</span>}{" "}
                   {k.last_run_at && (k.last_run_ok
                     ? <small>{t.agentRunOk} {new Date(k.last_run_at).toLocaleString()}</small>

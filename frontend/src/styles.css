@@ -318,3 +318,4 @@ tr.missing td, tr.rejected td { background: #fcf1ea; }
 .wizard-steps button { text-decoration: none; color: var(--ink); }
 .wizard-steps li.done button { color: var(--on_time); }
 .wizard-steps li.current button { color: var(--orange); font-weight: 700; text-decoration: underline; }
+td.agent-health { white-space: normal; min-width: 11rem; max-width: 16rem; overflow-wrap: anywhere; }
