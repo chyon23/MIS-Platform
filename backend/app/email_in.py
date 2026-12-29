@@ -77,8 +77,11 @@ def ingest(msg: email.message.EmailMessage) -> list[dict]:
     if rejected:  # tell the sender; data errors are also emailed by process(), this covers file-level refusals
         lines = "\n".join(f"- {r.get('file', '')}: {r['reason']}" for r in rejected if "reason" in r)
         if lines:
-            send_email([sender], f"Not accepted: {subject[:80]}",
-                       f"These attachments were not accepted / এই ফাইলগুলো গ্রহণ করা যায়নি:\n{lines}\n")
+            try:  # the files are already recorded; a mail server problem must not undo or repeat that
+                send_email([sender], f"Not accepted: {subject[:80]}",
+                           f"These attachments were not accepted / এই ফাইলগুলো গ্রহণ করা যায়নি:\n{lines}\n")
+            except Exception as e:
+                print("refusal notice not sent:", type(e).__name__, ascii(str(e))[:200])
     return results
 
 
@@ -95,6 +98,9 @@ def poll() -> None:
         except ScannerUnavailable as e:
             print(num.decode(), "kept unread, will retry:", ascii(str(e)))
             continue  # stays unread, so the next poll tries again
+        except Exception as e:  # one bad message must not stop the others; flagged for a person to look at
+            print(num.decode(), "skipped and flagged:", type(e).__name__, ascii(str(e))[:300])
+            imap.store(num, "+FLAGS", "\\Flagged")
         imap.store(num, "+FLAGS", "\\Seen")
     imap.logout()
 

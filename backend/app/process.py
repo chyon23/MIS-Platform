@@ -4,6 +4,7 @@ import json
 
 from . import audit
 from .files import load
+from .db import after_commit
 from .notify import send_email
 from .parse import Unreadable, apply_mapping, describe, issue, read_sheet, rows_from_one
 
@@ -109,4 +110,5 @@ def _tell_branch(cur, sub, issues) -> None:
             f"Please fix these and upload again:\n{lines_en}\n\n"
             f"'{sub['report_name']}' ({sub['branch_code']}, {sub['business_date']})-এর ফাইলটি গ্রহণ করা যায়নি।\n"
             f"নিচের ভুলগুলো ঠিক করে আবার আপলোড করুন:\n{lines_bn}\n")
-    send_email(to, f"Fix and resubmit: {sub['report_name']} {sub['business_date']} / আবার জমা দিন", body)
+    subject = f"Fix and resubmit: {sub['report_name']} {sub['business_date']} / আবার জমা দিন"
+    after_commit(lambda: send_email(to, subject, body))  # SMTP down must not lose the upload or hold the connection

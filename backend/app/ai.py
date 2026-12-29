@@ -19,6 +19,7 @@ import anthropic
 from fastapi import HTTPException
 
 from . import audit
+from .db import tx
 
 MODEL = os.environ.get("AI_MODEL", "claude-opus-5-6")
 DAILY_LIMIT = int(os.environ.get("AI_DAILY_LIMIT", "200"))
@@ -59,7 +60,7 @@ def client() -> anthropic.Anthropic:
     return _client
 
 
-def _call(cur, tenant_id, actor_id, purpose: str, system: str, text: str, max_tokens: int, output_config: dict,
+def _call(tenant_id, actor_id, purpose: str, system: str, text: str, max_tokens: int, output_config: dict,
           images: list[tuple[str, bytes]] = ()):
     content = [{"type": "image", "source": {"type": "base64", "media_type": mt, "data": base64.b64encode(b).decode()}}
                for mt, b in images] + [{"type": "text", "text": text}]
@@ -84,18 +85,19 @@ def _call(cur, tenant_id, actor_id, purpose: str, system: str, text: str, max_to
         if "authentication method" not in str(e):
             raise
         raise AiFailed("AI is not set up on this server (no Anthropic API key)") from e
-    audit.record(cur, tenant_id, actor_id, "ai.call", f"ai:{purpose}", {
-        "model": resp.model, "stop_reason": resp.stop_reason, "input_tokens": resp.usage.input_tokens,
-        "output_tokens": resp.usage.output_tokens, "sent_sha256": hashlib.sha256(text.encode()).hexdigest(),
-        "sent_chars": len(text), "images": [hashlib.sha256(b).hexdigest() for _, b in images]})
+    with tx(tenant_id, actor_id) as cur:  # its own transaction: the call counts against the daily limit even if
+        audit.record(cur, tenant_id, actor_id, "ai.call", f"ai:{purpose}", {  # the caller then fails
+            "model": resp.model, "stop_reason": resp.stop_reason, "input_tokens": resp.usage.input_tokens,
+            "output_tokens": resp.usage.output_tokens, "sent_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "sent_chars": len(text), "images": [hashlib.sha256(b).hexdigest() for _, b in images]})
     if resp.stop_reason != "end_turn":  # refusal, max_tokens, schema_enforcement_failed: nothing usable
         raise AiFailed(f"AI gave no usable answer ({resp.stop_reason})")
     return next((b.text for b in reversed(resp.content) if b.type == "text"), "")
 
 
-def ask_json(cur, tenant_id, actor_id, purpose: str, system: str, text: str, schema: dict,
+def ask_json(tenant_id, actor_id, purpose: str, system: str, text: str, schema: dict,
              images: list[tuple[str, bytes]] = (), max_tokens: int = 2000) -> dict:
-    out = _call(cur, tenant_id, actor_id, purpose, system, text, max_tokens,
+    out = _call(tenant_id, actor_id, purpose, system, text, max_tokens,
                 {"effort": "low", "format": {"type": "json_schema", "schema": schema}}, images)
     try:
         return json.loads(out)
@@ -103,8 +105,8 @@ def ask_json(cur, tenant_id, actor_id, purpose: str, system: str, text: str, sch
         raise AiFailed("AI answer was not valid JSON") from e
 
 
-def ask_text(cur, tenant_id, actor_id, purpose: str, system: str, text: str) -> str:
-    return _call(cur, tenant_id, actor_id, purpose, system, text, 4000, {"effort": "medium"}).strip()
+def ask_text(tenant_id, actor_id, purpose: str, system: str, text: str) -> str:
+    return _call(tenant_id, actor_id, purpose, system, text, 4000, {"effort": "medium"}).strip()
 
 
 # ---------- number check for drafted text ----------

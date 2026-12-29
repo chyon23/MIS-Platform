@@ -7,6 +7,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+import psycopg2
+
 from app import ai
 from tests.helpers import fresh_db, reset_pool
 from tests.test_ai_whatsapp import FakeClaude
@@ -34,12 +36,12 @@ class SpeechStub(BaseHTTPRequestHandler):
 
 
 def setUpModule():
-    global STORAGE, STUB
+    global STORAGE, STUB, OWNER
     STUB = ThreadingHTTPServer(("127.0.0.1", 0), SpeechStub)
     threading.Thread(target=STUB.serve_forever, daemon=True).start()
     STORAGE = tempfile.TemporaryDirectory()
     os.environ["STORAGE_DIR"] = STORAGE.name
-    owner = fresh_db()
+    owner = OWNER = fresh_db()
     from app import bootstrap
     bootstrap.create_tenant(owner, "Chat Co", "admin@chat.test", "password-ch-123")
 
@@ -206,6 +208,30 @@ class ChatReport(unittest.TestCase):
         self.fake.answer(draft)
         again = self.read(photos=[photo]).json()
         self.assertIsNotNone(again["sent_before"])  # the same picture, byte for byte, was confirmed before
+
+    def test_second_message_same_day_keeps_the_first(self):
+        day = "2026-12-05"
+
+        def send(rt, rows):
+            r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": rt, "business_date": day, "rows": rows})
+            self.assertEqual(r.status_code, 201, r.text)
+            return r.json()
+
+        def stored(rt):
+            subs = self.c.get("/submissions", headers=self.h, params={"report_type": rt, "business_date": day}).json()
+            with psycopg2.connect(OWNER) as conn, conn.cursor() as cur:
+                cur.execute("SELECT data FROM submission_rows WHERE submission_id = %s", (subs[0]["id"],))
+                return [{"data": r[0]} for r in cur.fetchall()]
+
+        send("dsr_sales", [{"dsr": "Rasel", "amount": "84000"}])
+        r = send("dsr_sales", [{"dsr": "Kamal", "amount": "51000"}])                 # a second DSR, same depot and day
+        self.assertEqual((r["processing"], r["rows"]), ("accepted", 2))
+        r = send("dsr_sales", [{"dsr": "rasel ", "amount": "86000"}])                # Rasel corrects his own figure
+        self.assertEqual(r["rows"], 2)
+        self.assertEqual(sorted((x["data"]["dsr"], x["data"]["amount"]) for x in stored("dsr_sales")),
+                         [("Kamal", 51000), ("rasel", 86000)])
+        send("collections", [{"party": "Janata", "amount": "5000"}])                # no key fields: rows add up
+        self.assertEqual(send("collections", [{"party": "Janata", "amount": "2000"}])["rows"], 2)
 
     def test_rejected_chat_rows_count_from_one(self):
         r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": "dsr_sales", "business_date": "2026-12-07",

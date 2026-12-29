@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+from decimal import Decimal, InvalidOperation
 
 import httpx
 
@@ -284,22 +285,23 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
                               "fields": [{k: f.get(k) for k in ("name", "label", "type", "required")}
                                          for f in t["fields"]]} for t in types],
             "products": [{"code": s["code"], "name": s["name"]} for s in skus]}, ensure_ascii=False)
-        try:
-            out = ask_json(cur, user.tenant_id, user.id, "chat_read", (
-                "You turn a business report sent as a chat message and/or photos (often Bangla, Banglish or English,"
-                " sometimes handwritten) into rows for one of the listed report types. Rules: copy values exactly as"
-                " written; write numbers as plain digits (convert words like 'সোয়া লাখ' or '1.25 lakh' to 125000);"
-                " never guess a value that is not there: leave it out. Set unclear=true on a cell whose writing or sound you"
-                " could not read with certainty (smudged, crossed out, ambiguous digit, unclear word). A total written once for a whole memo goes on that"
-                " memo's first row (e.g. memo_total), never computed by you. For products use the code from the product"
-                " list when the match is clear, otherwise copy the name as written. business_date is YYYY-MM-DD"
-                " (resolve 'today'/'yesterday'/'আজ'/'গতকাল' from today's date; empty if not said). If the report"
-                " type is unclear use 'unknown'. In question, ask briefly, in the sender's language, for anything"
-                " required that is missing or unreadable; empty string if nothing is missing."),
-                f"Context:\n{context}\n\nMessage from the sender:\n{text or '(no text, see the photos)'}",
-                schema, images, max_tokens=8000)
-        except AiFailed as e:
-            raise HTTPException(502, str(e))
+    try:
+        out = ask_json(user.tenant_id, user.id, "chat_read", (
+            "You turn a business report sent as a chat message and/or photos (often Bangla, Banglish or English,"
+            " sometimes handwritten) into rows for one of the listed report types. Rules: copy values exactly as"
+            " written; write numbers as plain digits (convert words like 'সোয়া লাখ' or '1.25 lakh' to 125000);"
+            " never guess a value that is not there: leave it out. Set unclear=true on a cell whose writing or sound you"
+            " could not read with certainty (smudged, crossed out, ambiguous digit, unclear word). A total written once for a whole memo goes on that"
+            " memo's first row (e.g. memo_total), never computed by you. For products use the code from the product"
+            " list when the match is clear, otherwise copy the name as written. business_date is YYYY-MM-DD"
+            " (resolve 'today'/'yesterday'/'আজ'/'গতকাল' from today's date; empty if not said). If the report"
+            " type is unclear use 'unknown'. In question, ask briefly, in the sender's language, for anything"
+            " required that is missing or unreadable; empty string if nothing is missing."),
+            f"Context:\n{context}\n\nMessage from the sender:\n{text or '(no text, see the photos)'}",
+            schema, images, max_tokens=8000)
+    except AiFailed as e:
+        raise HTTPException(502, str(e))
+    with tx(user.tenant_id, user.id) as cur:
         photo_shas, sent_before = _evidence(cur, user, images, recording)
         audit.record(cur, user.tenant_id, user.id, "chat.read", f"branch:{b['code']}",
                      {"report_type": out["report_type"], "rows": len(out["rows"]), "photos": photo_shas})
@@ -329,6 +331,31 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
                 "sent_before": str(sent_before) if sent_before else None}
 
 
+def _key(value) -> str:
+    text = "" if value is None else str(value).strip()
+    try:
+        return format(Decimal(text).normalize(), "f")  # 2, "2.0" and 2.0 are the same line number
+    except InvalidOperation:
+        return text.casefold()
+
+
+def _earlier_rows(cur, branch, report_type: str, day: dt.date, key_fields: list, names: list, new: list) -> list[dict]:
+    """The latest file of the day decides the day, so a second DSR's message must not wipe the first one's rows.
+    Returns that day's accepted rows that the new message does not replace: same key (e.g. the same DSR, or the
+    same memo and line) is replaced; without key fields every earlier row is kept."""
+    cur.execute("""SELECT s.id FROM submissions s JOIN report_types rt ON rt.id = s.report_type_id
+                    WHERE s.branch_id = %s AND rt.code = %s AND s.business_date = %s AND s.processing = 'accepted'
+                    ORDER BY s.received_at DESC LIMIT 1""", (branch, report_type, day))
+    last = cur.fetchone()
+    if not last:
+        return []
+    cur.execute("SELECT data FROM submission_rows WHERE submission_id = %s ORDER BY source_row", (last["id"],))
+    earlier = [r["data"] for r in cur.fetchall()]
+    replaced = {tuple(_key(r.get(k)) for k in key_fields) for r in new} if key_fields else set()
+    return [{n: "" if r.get(n) is None else str(r[n]) for n in names} for r in earlier
+            if not key_fields or tuple(_key(r.get(k)) for k in key_fields) not in replaced]
+
+
 class SubmitIn(BaseModel):
     branch_id: str | None = None
     report_type: str = Field(min_length=1, max_length=60)
@@ -344,13 +371,15 @@ def submit(body: SubmitIn, user: User = Depends(require("submitter", *STAFF))):
         raise HTTPException(422, "Bad photo reference")
     branch = _branch(user, body.branch_id)
     with tx(user.tenant_id, user.id) as cur:
-        cur.execute("SELECT fields FROM report_types WHERE code = %s", (body.report_type,))
+        cur.execute("SELECT fields, key_fields FROM report_types WHERE code = %s", (body.report_type,))
         rt = cur.fetchone()
         if not rt or not rt["fields"]:
             raise HTTPException(422, "Unknown report type")
         names = [f["name"] for f in rt["fields"]]
         rows = [{n: (r.get(n) or "").strip() for n in names} for r in body.rows]
         _fill_line_numbers(rt, rows)
+        kept = _earlier_rows(cur, branch, body.report_type, body.business_date, rt["key_fields"], names, rows)
+        rows += kept  # the sender's rows first, so the checks' row numbers still match what they typed
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(names)
@@ -361,5 +390,5 @@ def submit(body: SubmitIn, user: User = Depends(require("submitter", *STAFF))):
         except FileRejected as e:
             raise HTTPException(422, str(e))
         audit.record(cur, user.tenant_id, user.id, "chat.submitted", f"submission:{result['id']}",
-                     {"photos": body.photos, "message_chars": len(body.message)})
+                     {"photos": body.photos, "message_chars": len(body.message), "kept_rows": len(kept)})
         return result  # processing already numbers chat rows from 1

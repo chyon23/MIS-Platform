@@ -78,13 +78,13 @@ def mapping_suggest(body: MappingHintIn, user: User = Depends(require(*STAFF))):
                                      "confidence": {"type": "string", "enum": ["high", "medium", "low"]}}}}}}
         text = json.dumps({"fields": [{k: f.get(k) for k in ("name", "label", "type")} for f in fields],
                            "column_headers_in_file": headers}, ensure_ascii=False)
-        try:
-            out = ask_json(cur, user.tenant_id, user.id, "mapping", (
-                "You match spreadsheet column headers to the standard fields of a business report. Headers may be in "
-                "Bangla or English, abbreviated or misspelled. For each field pick the one header that holds it, or \"\" "
-                "if none does. Never use a header for two fields. Use low confidence when unsure."), text, schema)
-        except AiFailed as e:
-            _fail(e)
+    try:
+        out = ask_json(user.tenant_id, user.id, "mapping", (
+            "You match spreadsheet column headers to the standard fields of a business report. Headers may be in "
+            "Bangla or English, abbreviated or misspelled. For each field pick the one header that holds it, or \"\" "
+            "if none does. Never use a header for two fields. Use low confidence when unsure."), text, schema)
+    except AiFailed as e:
+        _fail(e)
     used, result = set(), {}
     for s in out.get("suggestions", []):
         if s["column"] and s["column"] not in used and s["field"] not in result:
@@ -151,17 +151,18 @@ def draft_summary(run_id: str, body: SummaryIn, user: User = Depends(require(*ST
             raise HTTPException(404, "Not found")
         facts = _facts(run)
         language = "Bangla (Bengali script; write numbers with Western digits exactly as given)" if body.lang == "bn" else "English"
-        try:
-            draft = ask_text(cur, user.tenant_id, user.id, "summary", (
-                f"You write a short management summary of a daily MIS report in {language}: 3 to 5 sentences, plain "
-                "prose, no headings or lists. Use only the facts given. Copy every number exactly as written in the "
-                "facts; do not calculate, round, add or compare numbers yourself. Name branches whose file is missing "
-                "or not accepted. No advice, no guesses about causes."), facts)
-        except AiFailed as e:
-            _fail(e)
-        bad = unverified_numbers(draft, facts)
-        source = "ai" if draft and not bad else "template"
-        text = draft if source == "ai" else _template_summary(run, body.lang)
+    try:
+        draft = ask_text(user.tenant_id, user.id, "summary", (
+            f"You write a short management summary of a daily MIS report in {language}: 3 to 5 sentences, plain "
+            "prose, no headings or lists. Use only the facts given. Copy every number exactly as written in the "
+            "facts; do not calculate, round, add or compare numbers yourself. Name branches whose file is missing "
+            "or not accepted. No advice, no guesses about causes."), facts)
+    except AiFailed as e:
+        _fail(e)
+    bad = unverified_numbers(draft, facts)
+    source = "ai" if draft and not bad else "template"
+    text = draft if source == "ai" else _template_summary(run, body.lang)
+    with tx(user.tenant_id, user.id) as cur:
         cur.execute("INSERT INTO ai_drafts (tenant_id, run_id, text, verified, model, created_by)"
                     " VALUES (%s, %s, %s, true, %s, %s) RETURNING id, created_at",
                     (user.tenant_id, run["id"], text, MODEL if source == "ai" else None, user.id))
@@ -202,23 +203,24 @@ def ask(body: AskIn, user: User = Depends(require(*READERS))):
                                  "scope": {"type": "string", "enum": ["TOTAL"] + [b["code"] for b in branches]}}}
         catalogue = {"today": str(today), "kpis": [{"code": k["code"], "name": k["name"], "unit": k["unit"]} for k in kpis],
                      "branches": [{"code": b["code"], "name": b["name"]} for b in branches], "question": body.question}
-        try:
-            pick = ask_json(cur, user.tenant_id, user.id, "ask", (
-                "You translate a manager's question (Bangla or English) into a lookup: which KPI, which date and which "
-                "branch, using only the codes given. Resolve words like today, yesterday, গতকাল against 'today'. Use "
-                "TOTAL when no branch is named. Use kpi \"none\" when no KPI in the list answers the question. Never "
-                "answer the question yourself."), json.dumps(catalogue, ensure_ascii=False), schema)
-        except AiFailed as e:
-            _fail(e)
-        if pick["kpi"] == "none":
-            return {"understood": False, "kpis": [k["name"] for k in kpis]}
-        try:
-            day = dt.date.fromisoformat(pick["date"])
-        except ValueError:
-            raise HTTPException(422, "Could not work out the date; please write it as YYYY-MM-DD")
-        if day > today:
-            raise HTTPException(422, "That date is in the future")
-        kpi = next(k for k in kpis if k["code"] == pick["kpi"])
+    try:
+        pick = ask_json(user.tenant_id, user.id, "ask", (
+            "You translate a manager's question (Bangla or English) into a lookup: which KPI, which date and which "
+            "branch, using only the codes given. Resolve words like today, yesterday, গতকাল against 'today'. Use "
+            "TOTAL when no branch is named. Use kpi \"none\" when no KPI in the list answers the question. Never "
+            "answer the question yourself."), json.dumps(catalogue, ensure_ascii=False), schema)
+    except AiFailed as e:
+        _fail(e)
+    if pick["kpi"] == "none":
+        return {"understood": False, "kpis": [k["name"] for k in kpis]}
+    try:
+        day = dt.date.fromisoformat(pick["date"])
+    except ValueError:
+        raise HTTPException(422, "Could not work out the date; please write it as YYYY-MM-DD")
+    if day > today:
+        raise HTTPException(422, "That date is in the future")
+    kpi = next(k for k in kpis if k["code"] == pick["kpi"])
+    with tx(user.tenant_id, user.id) as cur:
         values = kpi_values(cur, kpi, day)  # computed by code from accepted files, never by the model
         value = values["total"] if pick["scope"] == "TOTAL" else values["branches"].get(pick["scope"])
         status = None if pick["scope"] == "TOTAL" else values["status"].get(pick["scope"])

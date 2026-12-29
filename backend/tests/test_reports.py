@@ -124,6 +124,9 @@ class Reports(unittest.TestCase):
         self.assertEqual((rows["R2"]["day_status"], rows["R2"]["today"], rows["R2"]["mtd"]), ("not_accepted", None, "700.00"))
         self.assertEqual((rows["R3"]["day_status"], rows["R3"]["today"], rows["R3"]["target"]), ("missing", None, None))
         self.assertEqual((s["branches_reported"], s["total"]["today"], s["total"]["mtd"]), (1, "1500.00", "2500.00"))
+        # R2 has no target: its 700 counts in the MTD total but not against R1's target (1,800 / 1,000,000)
+        self.assertEqual((s["total"]["achievement_pct"], s["total"]["mtd_target"]), ("0.2", "1000000.00"))
+        self.assertEqual(s["total"]["need_per_day"], rows["R1"]["need_per_day"])
 
         f = self.c.get(f"/reports/runs/{run['id']}/file", headers=self.appr)
         self.assertEqual(f.headers["X-Content-SHA256"], run["sha256"])

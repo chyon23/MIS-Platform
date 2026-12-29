@@ -88,14 +88,14 @@ def connector_key(x_api_key: str = Header(default=""), authorization: str = Head
 
 
 @router.post("/submissions", status_code=201)
-async def upload(report_type: str = Form(...), business_date: dt.date = Form(...), file: UploadFile = File(...),
+def upload(report_type: str = Form(...), business_date: dt.date = Form(...), file: UploadFile = File(...),
                  idempotency_key: str | None = Form(None, max_length=200), sha256: str | None = Form(None, max_length=64),
                  row_count: int | None = Form(None, ge=0), control_field: str | None = Form(None, max_length=40),
                  control_total: float | None = Form(None), agent_version: str | None = Form(None, max_length=40),
                  key: dict = Depends(connector_key)):
     if report_type not in key["report_types"]:
         raise HTTPException(403, "This key may not send that report type")
-    data = await file.read(MAX_BYTES + 1)
+    data = file.file.read(MAX_BYTES + 1)  # plain def: runs in a worker thread, so DB work does not block the event loop
     problem = manifest_problem(data, sha256, row_count, control_field, control_total)
     if problem:
         raise HTTPException(422, f"Upload does not match its manifest: {problem}")

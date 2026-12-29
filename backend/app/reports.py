@@ -63,6 +63,7 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
     targets = {r["branch_id"]: r["amount"] for r in cur.fetchall()}
 
     rows, sum_today, sum_mtd, sum_target, sum_mtd_target, reported = [], Decimal(0), Decimal(0), Decimal(0), Decimal(0), 0
+    sum_mtd_targeted = Decimal(0)  # sales of branches that have a target: the only fair numerator for the total %
     for b in branches:
         today = latest.get((b["id"], business_date))
         if today and today["processing"] == "accepted":
@@ -81,21 +82,26 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
         if target is not None:
             sum_target += target
             sum_mtd_target += mtd_target
+            sum_mtd_targeted += mtd
         rows.append({"branch_code": b["code"], "branch_name": b["name"], "day_status": day_status,
                      "today": _money(day_amount), "mtd": _money(mtd), "days_reported": len(days),
                      "target": _money(target), "mtd_target": _money(mtd_target),
                      "achievement_pct": None if achievement is None else str(achievement),
                      "projected": _money(projected), "need_per_day": _money(need)})
 
-    t_projected, t_need = pace(sum_mtd, sum_target if sum_mtd_target else None, business_date.day, days_in_month)
-    total_ach = (sum_mtd / sum_mtd_target * 100).quantize(TENTH, ROUND_HALF_UP) if sum_mtd_target else None
+    t_projected = pace(sum_mtd, None, business_date.day, days_in_month)[0]  # month-end sales: every branch
+    t_need = pace(sum_mtd_targeted, sum_target, business_date.day, days_in_month)[1] if sum_mtd_target else None
+    total_ach = (sum_mtd_targeted / sum_mtd_target * 100).quantize(TENTH, ROUND_HALF_UP) if sum_mtd_target else None
     summary = {
         "title": f"{rt['name']} — flash report", "report_type": report_type, "business_date": business_date.isoformat(),
         "amount_field": amount_field, "days_elapsed": business_date.day, "days_in_month": days_in_month,
         "branches_reported": reported, "branches_total": len(branches), "rows": rows,
         "total": {"today": _money(sum_today), "mtd": _money(sum_mtd), "target": _money(sum_target),
                   "mtd_target": _money(sum_mtd_target), "achievement_pct": None if total_ach is None else str(total_ach),
-                  "projected": _money(t_projected), "need_per_day": _money(t_need)},
+                  "projected": _money(t_projected), "need_per_day": _money(t_need),
+                  # the same pace over the branches that have a target, to set against the total target
+                  "projected_targeted": _money(pace(sum_mtd_targeted, None, business_date.day, days_in_month)[0])
+                  if sum_mtd_target else None},
         "headline": (f"Today: {_money(sum_today)}   MTD: {_money(sum_mtd)}   "
                      f"Achievement: {'—' if total_ach is None else total_ach}%"),
     }

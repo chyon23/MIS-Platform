@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from . import (ai_api, audit, business_models, chat, connector, feed, kpi_api, layouts, mapping, masters, onboarding, portal, ranking,
                recon_api, report_runs, tenant_data)
-from .db import tx
+from .db import DatabaseBusy, tx
 from .deps import EMAIL, Role, User, current_user, require
 from .files import FileGone, ScannerUnavailable
 from .jobs import BD
@@ -24,6 +24,12 @@ app = FastAPI(title="MIS Platform API")
 def file_gone(request: Request, exc: FileGone):
     return JSONResponse({"detail": "This file was deleted under the retention period; its figures are kept."},
                         status_code=410)
+
+
+@app.exception_handler(DatabaseBusy)
+def db_busy(request: Request, exc: DatabaseBusy):
+    return JSONResponse({"detail": "The server is busy. Please try again in a minute."}, status_code=503,
+                        headers={"Retry-After": "30"})
 
 
 @app.exception_handler(ScannerUnavailable)

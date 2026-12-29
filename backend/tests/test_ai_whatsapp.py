@@ -127,6 +127,13 @@ class AiAndWhatsApp(unittest.TestCase):
             self.assertEqual(self.hint().status_code, 429)
         self.assertEqual(self.fake.requests, [])                          # nothing was ever sent
 
+    def test_failed_answer_still_counts(self):
+        self.fake.answer("", stop="refusal")                              # the call was made and billed, but unusable
+        self.assertEqual(self.hint().status_code, 502)
+        with mock.patch.object(ai, "DAILY_LIMIT", 1):
+            self.assertEqual(self.hint().status_code, 429)               # so it counts against the daily limit
+        self.assertEqual(len(self.fake.requests), 1)
+
     def test_mapping_hint_sends_headers_only(self):
         self.fake.answer({"suggestions": [{"field": "sku", "column": "পণ্য কোড", "confidence": "high"},
                                           {"field": "amount", "column": "পণ্য কোড", "confidence": "low"}]})

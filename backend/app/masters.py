@@ -69,8 +69,8 @@ def template(kind: Literal["skus", "targets"], user: User = Depends(require(*STA
 
 
 @router.post("/{kind}/upload")
-async def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...), user: User = Depends(require(*STAFF))):
-    data = await file.read(MAX_BYTES + 1)
+def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...), user: User = Depends(require(*STAFF))):
+    data = file.file.read(MAX_BYTES + 1)  # plain def: runs in a worker thread, so DB work does not block the event loop
     try:
         file_kind = check_file(file.filename or "upload", data)
         _, _, rows = read_sheet(file_kind, data)

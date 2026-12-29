@@ -92,12 +92,12 @@ def template(kind: Literal["branches", "users"], user: User = Depends(require(*S
 
 
 @router.post("/{kind}/import")
-async def import_file(kind: Literal["branches", "users"], file: UploadFile = File(...),
+def import_file(kind: Literal["branches", "users"], file: UploadFile = File(...),
                       user: User = Depends(require(*STAFF))):
     spec = KINDS[kind]
     if user.role not in spec["roles"]:
         raise HTTPException(403, "Not allowed")
-    data = await file.read(MAX_BYTES + 1)
+    data = file.file.read(MAX_BYTES + 1)  # plain def: runs in a worker thread, so DB work does not block the event loop
     try:
         _, _, rows = read_sheet(check_file(file.filename or "upload", data), data)
     except (FileRejected, Unreadable) as e:

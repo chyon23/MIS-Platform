@@ -6,6 +6,7 @@ stored row can be traced back to the source file.
 import csv
 import datetime as dt
 import io
+import math
 import re
 
 from python_calamine import CalamineError, CalamineWorkbook
@@ -55,11 +56,17 @@ def to_number(value):
     if isinstance(value, bool):
         raise ValueError
     if isinstance(value, (int, float)):
-        return float(value)
+        return _finite(float(value))
     text = re.sub(r"\s+", "", str(value).translate(BN_DIGITS)).replace("\u2212", "-")  # \s covers NBSP from web copies
     text = re.sub(r"(?i)^(tk\.?|bdt|৳)|(tk\.?|bdt|৳|টাকা)$|/[-=]$", "", text).replace(",", "")  # 500 Tk, 12500/-
     negative = text.startswith("(") and text.endswith(")")  # accounting style (1,200)
-    return -float(text[1:-1]) if negative else float(text)
+    return _finite(-float(text[1:-1]) if negative else float(text))
+
+
+def _finite(x: float) -> float:
+    if not math.isfinite(x):  # 'nan', 'inf' in a cell are not numbers; the database would refuse them later
+        raise ValueError
+    return x
 
 
 DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%d.%m.%y",

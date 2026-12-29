@@ -180,7 +180,7 @@ def set_fields(code: str, body: FieldsIn, user: User = Depends(require(*STAFF)))
 # ---------- uploads ----------
 
 @router.post("/submissions", status_code=201)
-async def upload(report_type: str = Form(...), business_date: dt.date = Form(...),
+def upload(report_type: str = Form(...), business_date: dt.date = Form(...),
                  branch_id: str | None = Form(None), file: UploadFile = File(...),
                  user: User = Depends(require("submitter", *STAFF))):
     if user.role == "submitter":
@@ -188,7 +188,7 @@ async def upload(report_type: str = Form(...), business_date: dt.date = Form(...
     elif not branch_id:
         raise HTTPException(422, "branch_id is required")
     branch_id = as_uuid(branch_id, "branch")
-    data = await file.read(MAX_BYTES + 1)
+    data = file.file.read(MAX_BYTES + 1)  # plain def: runs in a worker thread, so DB work does not block the event loop
     try:
         with tx(user.tenant_id, user.id) as cur:
             return record_submission(cur, user.tenant_id, user.id, branch_id, report_type, business_date,
