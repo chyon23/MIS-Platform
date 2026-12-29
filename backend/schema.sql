@@ -597,3 +597,22 @@ CREATE POLICY tenant_isolation ON layouts
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 GRANT SELECT, INSERT, DELETE ON layouts TO mis_app;
 GRANT UPDATE (name, spec) ON layouts TO mis_app;
+
+-- Month close: a file for a business date on or before closed_through is taken only from MIS staff (admin,
+-- MIS officer), and recorded as an override; branches, agents and email-in are told to ask MIS.
+ALTER TABLE tenant_settings ADD COLUMN IF NOT EXISTS closed_through date;
+-- Selling-day calendar for target pacing: weekly days off (ISO weekday, 5 = Friday) and dated holidays (Eid ...).
+ALTER TABLE tenant_settings ADD COLUMN IF NOT EXISTS weekly_off smallint[] NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS holidays (
+    tenant_id uuid NOT NULL REFERENCES tenants(id),
+    day       date NOT NULL,
+    name      text NOT NULL DEFAULT '',
+    PRIMARY KEY (tenant_id, day)
+);
+ALTER TABLE holidays ENABLE ROW LEVEL SECURITY;
+ALTER TABLE holidays FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON holidays;
+CREATE POLICY tenant_isolation ON holidays
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+GRANT SELECT, INSERT, DELETE ON holidays TO mis_app;

@@ -29,8 +29,9 @@ def as_uuid(value: str, what: str) -> str:
 # ---------- shared by web upload and email-in ----------
 
 def record_submission(cur, tenant_id, user_id, branch_id, report_type: str, business_date: dt.date,
-                      name: str, data: bytes, channel: str, idem_key: str | None = None) -> dict:
-    """Validate, store unchanged, insert, audit. Raises FileRejected with a user-facing reason."""
+                      name: str, data: bytes, channel: str, idem_key: str | None = None, staff: bool = False) -> dict:
+    """Validate, store unchanged, insert, audit. Raises FileRejected with a user-facing reason.
+    staff: sent by an admin or MIS officer, who may still send for a closed month."""
     kind = check_file(name, data)
     cur.execute("SELECT id, (now() AT TIME ZONE timezone)::date AS today,"
                 " ((%s::date + cutoff) AT TIME ZONE timezone) AS deadline"
@@ -40,6 +41,10 @@ def record_submission(cur, tenant_id, user_id, branch_id, report_type: str, busi
         raise FileRejected(f"Unknown report type '{report_type}'")
     if business_date > rt["today"]:
         raise FileRejected("The report date is in the future")
+    cur.execute("SELECT closed_through FROM tenant_settings")
+    closed = (cur.fetchone() or {}).get("closed_through")
+    if closed and business_date <= closed and not staff:
+        raise FileRejected(f"Dates up to {closed} are closed. Ask MIS to send this file / এই তারিখের হিসাব বন্ধ, MIS-কে দিয়ে পাঠান")
     cur.execute("SELECT code FROM branches WHERE id = %s", (branch_id,))  # RLS: only our tenant's branches
     branch = cur.fetchone()
     if not branch:
@@ -54,7 +59,8 @@ def record_submission(cur, tenant_id, user_id, branch_id, report_type: str, busi
     late = row["received_at"] > rt["deadline"]
     audit.record(cur, tenant_id, user_id, "submission.received", f"submission:{row['id']}",
                  {"branch": branch["code"], "report_type": report_type, "date": str(business_date),
-                  "sha256": digest, "channel": channel, "late": late})
+                  "sha256": digest, "channel": channel, "late": late,
+                  **({"closed_period": True} if closed and business_date <= closed else {})})
     result = process(cur, tenant_id, row["id"])
     return {"id": str(row["id"]), "late": late, "sha256": digest, **result}
 
@@ -192,7 +198,7 @@ def upload(report_type: str = Form(...), business_date: dt.date = Form(...),
     try:
         with tx(user.tenant_id, user.id) as cur:
             return record_submission(cur, user.tenant_id, user.id, branch_id, report_type, business_date,
-                                     file.filename or "upload", data, "web")
+                                     file.filename or "upload", data, "web", staff=user.role in STAFF)
     except FileRejected as e:
         raise HTTPException(422, str(e))
 

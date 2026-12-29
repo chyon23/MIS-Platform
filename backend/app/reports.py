@@ -24,12 +24,23 @@ def _money(x: Decimal | None) -> str | None:
 
 def pace(mtd: Decimal, target: Decimal | None, day: int, days_in_month: int) -> tuple[Decimal | None, Decimal | None]:
     """(month-end amount at the pace so far, amount needed per remaining day to reach the target).
-    shortcut: calendar days, so a weekly day off (Friday) counts as a selling day; use a working-day calendar if asked."""
-    projected = mtd * days_in_month / day
+    day and days_in_month are selling days: the company's weekly days off and holidays are left out."""
+    projected = mtd * days_in_month / day if day else mtd
     if target is None:
         return projected, None
     left = days_in_month - day
     return projected, (max(target - mtd, Decimal(0)) / left if left else None)
+
+
+def selling_days(cur, month_start: dt.date, days_in_month: int) -> list[dt.date]:
+    """The month's days minus the company's weekly days off and holidays. A month with none left counts every day."""
+    cur.execute("SELECT weekly_off FROM tenant_settings")
+    off = set((cur.fetchone() or {}).get("weekly_off") or [])
+    month_end = month_start + dt.timedelta(days=days_in_month - 1)
+    cur.execute("SELECT day FROM holidays WHERE day BETWEEN %s AND %s", (month_start, month_end))
+    closed = {r["day"] for r in cur.fetchall()}
+    days = [month_start + dt.timedelta(days=i) for i in range(days_in_month)]
+    return [d for d in days if d.isoweekday() not in off and d not in closed] or days
 
 
 def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str = "amount") -> dict:
@@ -41,6 +52,8 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
         raise ValueError(f"Report type has no numeric field '{amount_field}'")
     month_start = business_date.replace(day=1)
     days_in_month = calendar.monthrange(business_date.year, business_date.month)[1]
+    selling = selling_days(cur, month_start, days_in_month)
+    sold_days = sum(1 for d in selling if d <= business_date)  # selling days so far, today included
 
     # The latest file per branch and day decides that day: if it was rejected, the day has no accepted data.
     cur.execute("""SELECT DISTINCT ON (s.branch_id, s.business_date)
@@ -75,9 +88,9 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
         days = [r for r in accepted if r["branch_id"] == b["id"]]
         mtd = sum((totals[r["id"]]["total"] for r in days if r["id"] in totals), Decimal(0))
         target = targets.get(b["id"])
-        mtd_target = (target * business_date.day / days_in_month) if target is not None else None
+        mtd_target = (target * sold_days / len(selling)) if target is not None else None
         achievement = (mtd / mtd_target * 100).quantize(TENTH, ROUND_HALF_UP) if mtd_target else None
-        projected, need = pace(mtd, target, business_date.day, days_in_month)
+        projected, need = pace(mtd, target, sold_days, len(selling))
         sum_mtd += mtd
         if target is not None:
             sum_target += target
@@ -89,18 +102,19 @@ def sales_flash(cur, report_type: str, business_date: dt.date, amount_field: str
                      "achievement_pct": None if achievement is None else str(achievement),
                      "projected": _money(projected), "need_per_day": _money(need)})
 
-    t_projected = pace(sum_mtd, None, business_date.day, days_in_month)[0]  # month-end sales: every branch
-    t_need = pace(sum_mtd_targeted, sum_target, business_date.day, days_in_month)[1] if sum_mtd_target else None
+    t_projected = pace(sum_mtd, None, sold_days, len(selling))[0]  # month-end sales: every branch
+    t_need = pace(sum_mtd_targeted, sum_target, sold_days, len(selling))[1] if sum_mtd_target else None
     total_ach = (sum_mtd_targeted / sum_mtd_target * 100).quantize(TENTH, ROUND_HALF_UP) if sum_mtd_target else None
     summary = {
         "title": f"{rt['name']} — flash report", "report_type": report_type, "business_date": business_date.isoformat(),
         "amount_field": amount_field, "days_elapsed": business_date.day, "days_in_month": days_in_month,
+        "selling_days_elapsed": sold_days, "selling_days": len(selling),
         "branches_reported": reported, "branches_total": len(branches), "rows": rows,
         "total": {"today": _money(sum_today), "mtd": _money(sum_mtd), "target": _money(sum_target),
                   "mtd_target": _money(sum_mtd_target), "achievement_pct": None if total_ach is None else str(total_ach),
                   "projected": _money(t_projected), "need_per_day": _money(t_need),
                   # the same pace over the branches that have a target, to set against the total target
-                  "projected_targeted": _money(pace(sum_mtd_targeted, None, business_date.day, days_in_month)[0])
+                  "projected_targeted": _money(pace(sum_mtd_targeted, None, sold_days, len(selling))[0])
                   if sum_mtd_target else None},
         "headline": (f"Today: {_money(sum_today)}   MTD: {_money(sum_mtd)}   "
                      f"Achievement: {'—' if total_ach is None else total_ach}%"),

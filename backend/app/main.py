@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import (ai_api, audit, business_models, chat, connector, feed, kpi_api, layouts, mapping, masters, onboarding, portal, ranking,
+from . import (ai_api, audit, business_models, chat, connector, dues, feed, kpi_api, layouts, mapping, masters, onboarding, portal, ranking,
                recon_api, report_runs, tenant_data)
 from .db import DatabaseBusy, tx
 from .deps import EMAIL, Role, User, current_user, require
@@ -65,6 +65,7 @@ app.include_router(ranking.router)
 app.include_router(tenant_data.router)
 app.include_router(chat.router)
 app.include_router(layouts.router)
+app.include_router(dues.router)
 
 # ---------- auth ----------
 

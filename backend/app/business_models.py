@@ -102,6 +102,13 @@ MODELS = {
                                          # the same memo number on another day or depot: a copy or a re-sent memo
                                          {"type": "not_seen_before", "fields": ["memo_no"], "equals": "memo_no",
                                           "severity": "warn"}], optional=True),
+            # Unpaid invoices as they stand that evening (from Tally or the depot's ledger): one row per invoice.
+            # Gives the dues ageing (0-30 / 31-60 / 61-90 / 90+ days) and each DSR's overdue list.
+            _rt("party_dues", "Party dues (unpaid invoices)", "21:00",
+                [_f("party", "Party", "text", True), _f("invoice_no", "Invoice no", "text", True),
+                 _f("invoice_date", "Invoice date", "date", True), _f("dsr", "DSR", "text"),
+                 _f("due_amount", "Amount still due", required=True)],
+                ["invoice_no"], optional=True),
             STOCK,
         ],
         "kpis": [("dsr_sales", "Sales", "dsr_sales", "amount", "sum", None, "Tk"),

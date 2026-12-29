@@ -4,6 +4,7 @@ import io
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import xlsxwriter
 
@@ -46,6 +47,9 @@ class Parser(unittest.TestCase):
         for text in ("12500/-", "12500/=", "BDT 12,500/-", "12500 Tk", "১২৫০০ টাকা", "12\xa0500", "৳ 12,500"):
             self.assertEqual(to_number(text), 12500, text)
         self.assertEqual(to_number("\u2212500"), -500)
+        for text in ("nan", "NaN", "inf", "-Infinity", float("nan")):  # not numbers; the database would refuse them
+            with self.assertRaises(ValueError, msg=text):
+                to_number(text)
         for text in ("24 December 2026", "2026/12/24", "24.12.26", "Dec 24, 2026"):
             self.assertEqual(to_date(text), dt.date(2026, 12, 24), text)
         with self.assertRaises(ValueError):
@@ -142,6 +146,13 @@ class Mapping(unittest.TestCase):
         subs = self.c.get("/submissions", headers=self.hs, params={"report_type": "sales", "business_date": self.today}).json()
         self.assertEqual(subs[0]["processing"], "rejected")  # the branch sees why
         self.assertTrue(subs[0]["issues"])
+
+        # 4b. The mail server is down: the rejected upload is still saved, and the sender still gets the answer
+        with mock.patch("app.process.send_email", side_effect=OSError("SMTP down")):
+            again = self.upload(workbook([HEADER, ["A100", -1, "100"]]))
+        self.assertEqual(again["processing"], "rejected")
+        subs = self.c.get("/submissions", headers=self.hs, params={"report_type": "sales", "business_date": self.today}).json()
+        self.assertEqual(subs[0]["id"], again["id"])
 
         # 5. The corrected file is accepted again
         self.assertEqual(self.upload(workbook(GOOD))["processing"], "accepted")

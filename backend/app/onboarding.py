@@ -3,6 +3,7 @@
 Imports are all-or-nothing like master data: any blocking problem and nothing is saved, with row numbers.
 Existing branches keep their code and get the new name; existing users are never changed by an import.
 """
+import datetime as dt
 import io
 import secrets
 from typing import Literal
@@ -10,7 +11,7 @@ from typing import Literal
 import xlsxwriter
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from . import audit
 from .db import tx
@@ -188,4 +189,65 @@ def set_retention(body: RetentionIn, user: User = Depends(require("admin"))):
                     " DO UPDATE SET retention_days = EXCLUDED.retention_days, updated_at = now()",
                     (user.tenant_id, body.retention_days))
         audit.record(cur, user.tenant_id, user.id, "retention.set", None, body.model_dump())
+    return body
+
+
+# ---------- month close and selling-day calendar ----------
+
+class HolidayIn(BaseModel):
+    day: dt.date
+    name: str = Field("", max_length=80)
+
+
+class CalendarIn(BaseModel):
+    weekly_off: list[int] = Field(default_factory=list, max_length=6)  # ISO weekday: 1 Monday ... 5 Friday ... 7 Sunday
+    holidays: list[HolidayIn] = Field(default_factory=list, max_length=400)
+
+    @field_validator("weekly_off")
+    @classmethod
+    def weekdays(cls, v):
+        if any(d < 1 or d > 7 for d in v):
+            raise ValueError("weekly days off are 1 (Monday) to 7 (Sunday)")
+        return sorted(set(v))
+
+
+class CloseIn(BaseModel):
+    closed_through: dt.date | None = None  # None reopens everything
+
+
+@router.get("/calendar")
+def get_calendar(user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT weekly_off, closed_through FROM tenant_settings")
+        row = cur.fetchone() or {"weekly_off": [], "closed_through": None}
+        cur.execute("SELECT day, name FROM holidays ORDER BY day")
+        return {"weekly_off": row["weekly_off"], "closed_through": row["closed_through"], "holidays": cur.fetchall()}
+
+
+@router.put("/calendar")
+def set_calendar(body: CalendarIn, user: User = Depends(require(*STAFF))):
+    """Replaces the weekly days off and the whole holiday list (the screen sends what it shows)."""
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("INSERT INTO tenant_settings (tenant_id, weekly_off) VALUES (%s, %s) ON CONFLICT (tenant_id)"
+                    " DO UPDATE SET weekly_off = EXCLUDED.weekly_off, updated_at = now()", (user.tenant_id, body.weekly_off))
+        cur.execute("DELETE FROM holidays")
+        days = {h.day: h.name.strip() for h in body.holidays}
+        cur.executemany("INSERT INTO holidays (tenant_id, day, name) VALUES (%s, %s, %s)",
+                        [(user.tenant_id, d, n) for d, n in sorted(days.items())])
+        audit.record(cur, user.tenant_id, user.id, "calendar.set", None,
+                     {"weekly_off": body.weekly_off, "holidays": len(days)})
+    return {"weekly_off": body.weekly_off, "holidays": [{"day": d, "name": n} for d, n in sorted(days.items())]}
+
+
+@router.put("/period-close")
+def set_period_close(body: CloseIn, user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT (now() AT TIME ZONE 'Asia/Dhaka')::date AS today")
+        if body.closed_through and body.closed_through >= cur.fetchone()["today"]:
+            raise HTTPException(422, "Only past dates can be closed")
+        cur.execute("INSERT INTO tenant_settings (tenant_id, closed_through) VALUES (%s, %s) ON CONFLICT (tenant_id)"
+                    " DO UPDATE SET closed_through = EXCLUDED.closed_through, updated_at = now()",
+                    (user.tenant_id, body.closed_through))
+        audit.record(cur, user.tenant_id, user.id, "period.closed" if body.closed_through else "period.reopened", None,
+                     {"closed_through": str(body.closed_through) if body.closed_through else None})
     return body

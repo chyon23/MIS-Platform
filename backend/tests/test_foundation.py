@@ -107,6 +107,16 @@ class Foundation(unittest.TestCase):
         self.assertEqual(self.c.post("/users", headers=hv, json={"email": "x@a.test", "password": "xxxxxxxxxx",
                                                                  "role": "admin"}).status_code, 403)
 
+    def test_busy_database_says_retry(self):
+        import threading
+        from unittest import mock
+        from app import db
+        with mock.patch.object(db, "_slots", threading.BoundedSemaphore(1)), mock.patch.object(db, "POOL_WAIT", 0.1):
+            db._slots.acquire()                                  # every connection in use
+            r = self.c.get("/branches", headers=self.ha)
+        self.assertEqual((r.status_code, r.headers.get("Retry-After")), (503, "30"))
+        self.assertEqual(self.c.get("/branches", headers=self.ha).status_code, 200)  # free again afterwards
+
     def test_rls_at_database_level(self):
         app = psycopg2.connect(os.environ["DATABASE_URL"])
         with app, app.cursor() as cur:

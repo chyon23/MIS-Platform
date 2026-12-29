@@ -386,7 +386,8 @@ def submit(body: SubmitIn, user: User = Depends(require("submitter", *STAFF))):
         w.writerows([r[n] for n in names] for r in rows)
         try:
             result = record_submission(cur, user.tenant_id, user.id, branch, body.report_type, body.business_date,
-                                       "chat.csv", buf.getvalue().encode("utf-8"), "chat")
+                                       "chat.csv", buf.getvalue().encode("utf-8"), "chat",
+                                       staff=user.role in STAFF)
         except FileRejected as e:
             raise HTTPException(422, str(e))
         audit.record(cur, user.tenant_id, user.id, "chat.submitted", f"submission:{result['id']}",

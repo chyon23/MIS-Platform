@@ -54,7 +54,7 @@ def kpi_values(cur, kpi: dict, business_date: dt.date) -> dict:
         return {"branches": branches, "total": Decimal(total) if total else None,
                 "status": {r["branch_code"]: r["day_status"] for r in flash["rows"]},
                 "pacing": {"projected": t["projected_targeted"], "target": t["target"], "need_per_day": t["need_per_day"],
-                           "days_left": flash["days_in_month"] - flash["days_elapsed"]} if total else None}
+                           "days_left": flash["selling_days"] - flash["selling_days_elapsed"]} if total else None}
 
     rows, status = _accepted_rows(cur, kpi["report_type"], business_date)
 

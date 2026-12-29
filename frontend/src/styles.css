@@ -265,6 +265,7 @@ main.content { padding: 0.5rem 0.5rem 1rem; max-width: none; }
 .stat > span { font-size: 0.85rem; color: var(--muted); }
 .stat p { margin: 0; display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; }
 .stat b { font-size: 1.9rem; font-variant-numeric: tabular-nums; line-height: 1; }
+.stat.money b { font-size: 1.35rem; white-space: nowrap; }
 .stat small { font-size: 0.78rem; color: var(--muted); display: inline-flex; align-items: center; gap: 0.3rem; }
 i.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 i.dot.missing, i.dot.rejected { background: var(--missing); }

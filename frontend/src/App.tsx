@@ -4,6 +4,7 @@ import { ChangePassword, Login, MfaSetup } from "./Auth";
 import { Audit } from "./Audit";
 import { Dashboard } from "./Dashboard";
 import { Ask } from "./Ask";
+import { Dues } from "./Dues";
 import { Kpi } from "./Kpi";
 import { Masters } from "./Masters";
 import { Recon } from "./Recon";
@@ -19,7 +20,7 @@ export default function App() {
   const [lang, setLang] = useState<Lang>((localStorage.getItem("mis_lang") as Lang) ?? "bn");
   const [me, setMe] = useState<Me | null>(null);
   const [reportTypes, setReportTypes] = useState<ReportType[]>([]);
-  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "dash" | "kpi" | "ask" | "setup" | "audit">("board");
+  const [tab, setTab] = useState<"board" | "upload" | "masters" | "reports" | "recon" | "dash" | "kpi" | "dues" | "ask" | "setup" | "audit">("board");
   const [checked, setChecked] = useState(false);
   const [offline, setOffline] = useState(false);
   const t = STRINGS[lang];
@@ -84,8 +85,9 @@ export default function App() {
   else {
     const canUpload = me.role === "admin" || me.role === "mis_officer";
     const canReports = canUpload || me.role === "approver";
+    const hasDues = reportTypes.some((rt) => rt.code === "party_dues");
     const tabs = [["board", t.tabBoard, true, t.grpDaily], ["upload", t.tabUpload, canUpload, t.grpDaily], ["masters", t.tabMasters, canUpload, t.grpDaily],
-                  ["dash", t.tabDash, true, t.grpAnalysis], ["kpi", t.tabKpi, true, t.grpAnalysis], ["ask", t.tabAsk, aiOn, t.grpAnalysis],
+                  ["dash", t.tabDash, true, t.grpAnalysis], ["kpi", t.tabKpi, true, t.grpAnalysis], ["dues", t.tabDues, hasDues, t.grpAnalysis], ["ask", t.tabAsk, aiOn, t.grpAnalysis],
                   ["reports", t.tabReports, canReports, t.grpAnalysis], ["recon", t.tabRecon, canReports, t.grpAnalysis],
                   ["setup", t.tabSetup, canUpload, t.grpAdmin], ["audit", t.tabAudit, me.role === "admin", t.grpAdmin]] as const;
     const shown = tabs.filter(([, , ok]) => ok);
@@ -98,6 +100,7 @@ export default function App() {
           : tab === "recon" && canReports ? <Recon me={me} reportTypes={reportTypes} />
           : tab === "dash" ? <Dashboard />
           : tab === "kpi" ? <Kpi me={me} reportTypes={reportTypes} />
+          : tab === "dues" && hasDues ? <Dues />
           : tab === "ask" && aiOn ? <Ask />
           : tab === "audit" && me.role === "admin" ? <Audit />
           : tab === "setup" && canUpload ? <Setup me={me} onReportTypesChanged={reloadTypes} onGoto={setTab} />

@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { AiStatus, api, Branch, download, FieldSpec, getAiStatus, Issue, Me, ReportType, Role } from "./api";
-import { issueText, serverText, useT } from "./i18n";
+import { issueText, serverText, today, useT } from "./i18n";
 import { Layouts } from "./Layouts";
 
 type Msg = { kind: string; text: string } | null;
@@ -860,6 +860,63 @@ function Retention() {
   );
 }
 
+function CalendarClose() {
+  const t = useT();
+  const [closed, setClosed] = useState<string | null>(null);
+  const [closeDay, setCloseDay] = useState("");
+  const [off, setOff] = useState<number[]>([]);
+  const [lines, setLines] = useState("");
+  const [lineError, setLineError] = useState("");
+  const load = useCallback(() => {
+    api<{ weekly_off: number[]; closed_through: string | null; holidays: { day: string; name: string }[] }>("/setup/calendar")
+      .then((r) => {
+        setClosed(r.closed_through); setCloseDay(r.closed_through ?? ""); setOff(r.weekly_off);
+        setLines(r.holidays.map((h) => `${h.day} ${h.name}`.trim()).join("\n"));
+      });
+  }, []);
+  const { msg, run } = useAction(load);
+  useEffect(load, [load]);
+  function saveDays() {
+    setLineError("");
+    const holidays: { day: string; name: string }[] = [];
+    const rows = lines.split("\n");
+    for (let i = 0; i < rows.length; i++) {
+      const line = rows[i].trim();
+      if (!line) continue;
+      const m = /^(\d{4}-\d{2}-\d{2})\s*(.*)$/.exec(line);
+      if (!m) { setLineError(t.badHolidayLine.replace("{n}", String(i + 1))); return; }
+      holidays.push({ day: m[1], name: m[2].slice(0, 80) });
+    }
+    run("/setup/calendar", "PUT", { weekly_off: off, holidays }, t.saved);
+  }
+  return (
+    <section className="card">
+      <h2>{t.calTitle}</h2>
+      <p className="muted">{t.calHelp}</p>
+      <div className="row">
+        <label>{t.closedThrough}<input type="date" max={today()} value={closeDay} onChange={(e) => setCloseDay(e.target.value)} /></label>
+        <button type="button" disabled={!closeDay} onClick={() => run("/setup/period-close", "PUT", { closed_through: closeDay }, t.saved)}>{t.closeSave}</button>
+        {closed && <button type="button" className="secondary" onClick={() => run("/setup/period-close", "PUT", { closed_through: null }, t.saved)}>{t.reopen}</button>}
+      </div>
+      {!closed && <p className="muted">{t.notClosed}</p>}
+      <fieldset className="who">
+        <legend>{t.weeklyOff}</legend>
+        {[1, 2, 3, 4, 5, 6, 7].map((d) => (
+          <label key={d} className="inline">
+            <input type="checkbox" checked={off.includes(d)}
+                   onChange={(e) => setOff(e.target.checked ? [...off, d].sort() : off.filter((x) => x !== d))} />
+            {t[`wd${d}` as keyof typeof t] as string}
+          </label>
+        ))}
+      </fieldset>
+      <label>{t.holidaysLabel}<textarea rows={5} value={lines} onChange={(e) => setLines(e.target.value)} placeholder="2026-12-16 বিজয় দিবস" /></label>
+      <div className="row"><button type="button" onClick={saveDays}>{t.calSave}</button></div>
+      {lineError && <p className="msg error" role="alert">{lineError}</p>}
+      {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}
+    </section>
+  );
+}
+
 function AiSettings() {
   const t = useT();
   const [status, setStatus] = useState<AiStatus | null>(null);
@@ -926,6 +983,7 @@ export function Setup({ me, onReportTypesChanged, onGoto }: { me: Me; onReportTy
       {me.role === "admin" && <Connectors key={`c${typesVersion}`} onTypesChanged={typesChanged} />}
       {me.role === "admin" && <FeedKeys key={`f${typesVersion}`} />}
       {me.role === "admin" && <MorningSummary />}
+      <CalendarClose />
       {me.role === "admin" && <Retention />}
       {me.role === "admin" && <CompanyData />}
       {me.role === "admin" && <AiSettings />}
