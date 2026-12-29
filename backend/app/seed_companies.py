@@ -14,6 +14,8 @@ import io
 import json
 import os
 import random
+import sys
+from urllib.parse import urlparse
 
 import xlsxwriter
 
@@ -597,7 +599,15 @@ def restaurant() -> Company | None:
     return co
 
 
+def _local_only() -> None:
+    # The demo logins and password are public in the repo: never seed a database a server exposes.
+    for var in ("DATABASE_URL", "OWNER_DATABASE_URL"):
+        if urlparse(os.environ.get(var, "")).hostname not in ("localhost", "127.0.0.1", "::1"):
+            sys.exit(f"Refusing: {var} is not a local database. Demo companies run only on localhost, never on a server.")
+
+
 def main() -> None:
+    _local_only()
     notify_send = notify.send_email
     kpi.send_email = lambda *a, **k: False  # demo alerts are recorded, not emailed
     started = dt.datetime.now()

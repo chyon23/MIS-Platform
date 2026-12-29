@@ -107,7 +107,7 @@ An admin can limit a viewer to some branches (Setup > Users). That person then s
 | Nodi Apparels Ltd (Demo) | garments | `nodi-demo.local` | 3 units: line production with QC (a bad quality week at one unit), department headcount |
 | Annapurna Dine Ltd (Demo) | restaurant | `annapurna-demo.local` | 5 outlets: daily closing, food cost and wastage (a wastage spike at one outlet) |
 
-Logins: `admin@`, `mis@`, `approver@`, `md@` and the branch users of each domain, password `demo-pass-123` (or `DEMO_PASSWORD`). Admins and approvers set up two-step sign-in on first login. Never run it against a real customer database.
+Logins: `admin@`, `mis@`, `approver@`, `md@` and the branch users of each domain, password `demo-pass-123` (or `DEMO_PASSWORD`). Admins and approvers set up two-step sign-in on first login. Never run it against a real customer database or on a server: it refuses any database that is not on localhost.
 
 ## Business MIS models
 

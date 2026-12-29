@@ -110,5 +110,4 @@ backups and backup key. Nothing is shared with other customers.
   on Windows/Mac, Docker Desktop gets only part of it (raise `memory=` in `.wslconfig`).
   Check real use with `docker stats` after the first week.
 - The API never gets the database owner password; only `db`, `migrate` and `scheduler` read `.env.owner`.
-- Demo data (for a trial install only, never with real customers):
-  `docker compose -f docker-compose.prod.yml run --rm migrate python -m app.seed_companies`
+- Never load the demo companies on a server: their logins and password are public in this repo. `app.seed_companies` refuses any database that is not on localhost.
