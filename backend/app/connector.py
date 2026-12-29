@@ -17,6 +17,7 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import secrets
 import uuid
 
@@ -77,6 +78,8 @@ def connector_key(x_api_key: str = Header(default=""), authorization: str = Head
                 key = cur.fetchone()
         if not key:
             raise HTTPException(401, "Invalid or expired token")
+    elif os.environ.get("CONNECTOR_TOKEN_ONLY", "").lower() in ("1", "true", "yes"):
+        raise HTTPException(401, "This server takes agent tokens only: update the agent (POST /connector/token first)")
     else:
         key = _static_key(x_api_key)
     with tx(key["tenant_id"]) as cur:

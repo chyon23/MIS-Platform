@@ -220,6 +220,10 @@ class ConnectorApi(unittest.TestCase):
         self.assertEqual(self.c.post("/connector/heartbeat", headers=tb, json={"ok": True}).status_code, 200)
         self.c.post(f"/connector/keys/{kid}/revoke", headers=self.h)
         self.assertEqual(self.c.post("/connector/heartbeat", headers=tb, json={"ok": True}).status_code, 401)  # revoked at once
+        with mock.patch.dict(os.environ, {"CONNECTOR_TOKEN_ONLY": "true"}):
+            self.assertEqual(self.send(self.key).status_code, 401)                                  # key alone refused
+            self.assertEqual(self.c.post("/connector/token", headers={"X-API-Key": self.key}).status_code, 200)
+            self.assertEqual(self.c.post("/connector/heartbeat", headers=bearer, json={"ok": True}).status_code, 200)
 
     def test_revoke_and_isolation(self):
         r = self.c.post("/connector/keys", headers=self.h, json={"name": "temp", "branch_id": self.b2, "report_types": ["tally_sales"]})

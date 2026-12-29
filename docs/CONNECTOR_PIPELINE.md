@@ -54,4 +54,6 @@ a command. Rotation: create a new key, switch the agent, then revoke the old one
 Short-lived tokens: at the start of a run the agent swaps its key for a 30-minute token (`POST /connector/token`)
 and uploads with that, so the key itself crosses the network once per run. Revoking the key stops its tokens at once.
 Agents older than this, and servers older than this, fall back to sending the key.
+Once every agent of a server is 1.1 (general) / 1.2 (Tally) or newer, set `CONNECTOR_TOKEN_ONLY=true`: the key alone
+is then refused for uploads and heartbeats, and is used only to get a token.
 Not yet: request signing and mTLS (planned for enterprise customers).
