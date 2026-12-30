@@ -7,6 +7,8 @@ interface DsrInfo {
   today: { memos: number; shops: number; amount: string };
   month: { days_reported: number; sales: string; returns: string };
   overdue: { total: string; items: { branch: string; party: string; invoice_no: string; days: number; due: string }[] } | null;
+  target: { target: string; achieved_pct: number; selling_days_left: number; need_per_day: string | null } | null;
+  cross_sell: { branch: string; party: string; offer: { sku: string; name: string; shops: number }[] }[];
 }
 interface Lost { branch: string; party: string; dsr: string; last_order: string; days_since: number; usual_gap_days: number; avg_order: string }
 interface Cover { branch: string; sku: string; stock: string; per_day: string; days_left: number; reorder: number }
@@ -48,10 +50,22 @@ export function DsrPage({ branchId }: { branchId: string | null }) {
               <small className="muted">{t.dsrMemos(info.today.memos, info.today.shops)}</small></div>
             <div className="card stat money"><span>{t.dsrMonth}</span><p><b>{tk(info.month.sales)}</b><small>Tk</small></p>
               <small className="muted">{t.dsrDays(info.month.days_reported)}</small></div>
+            {info.target && (
+              <div className="card stat money"><span>{t.dsrTarget}</span><p><b>{info.target.achieved_pct}</b><small>%</small></p>
+                <small className="muted">{t.dsrTargetOf(tk(info.target.target))}
+                  {info.target.need_per_day && ` · ${t.dsrNeed(tk(info.target.need_per_day), info.target.selling_days_left)}`}</small></div>
+            )}
             {info.overdue && (
               <div className="card stat money"><span>{t.dsrToCollect}</span><p><b>{tk(info.overdue.total)}</b><small>Tk</small></p></div>
             )}
           </div>
+          {info.cross_sell.length > 0 && (
+            <>
+              <h3>{t.crossTitle}</h3>
+              <ul className="cross-sell">{info.cross_sell.map((x) => (
+                <li key={`${x.branch}-${x.party}`}><b>{x.party}</b>: {x.offer.map((o) => o.name || o.sku).join(", ")}</li>))}</ul>
+            </>
+          )}
           {info.overdue && info.overdue.items.length > 0 && (
             <div className="table-wrap">
               <table>

@@ -3,6 +3,7 @@ import { api, FieldSpec, Issue, Processing } from "./api";
 import { issueText, serverText, useT } from "./i18n";
 import { dropInput, isNetworkError, listInputs, outbox, Queued, saveInput, setOutbox } from "./offline";
 
+interface Credit { party: string; due: string; order: string; old_due: string; old_days: number; limit: string | null; over_limit: boolean; after_order: string }
 interface Draft {
   report_type: string | null; report_name?: string; business_date?: string; fields?: FieldSpec[];
   rows?: Record<string, string>[]; issues?: Issue[]; check?: { row: number; field: string }[];
@@ -28,6 +29,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
   const [waiting, setWaiting] = useState<Queued[]>([]);       // inputs saved on the phone while offline
   const [opened, setOpened] = useState<Queued | null>(null);   // the saved input now in the form
   const [unsent, setUnsent] = useState(outbox().length);      // confirmed reports waiting for the network
+  const [credit, setCredit] = useState<Credit[]>([]);
 
   const refreshWaiting = () => listInputs().then(setWaiting).catch(() => {});
   async function flushOutbox() {
@@ -56,6 +58,12 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
     return () => clearInterval(id);
   }, [recorder]);
   useEffect(() => { if (recorder?.state === "recording" && elapsed >= 180) recorder.stop(); }, [recorder, elapsed]);  // 3 min max
+  useEffect(() => {  // an order memo: the shop's dues against its credit limit, again as quantities change
+    if (draft?.report_type !== "order_memo" || !draft.rows?.length) { setCredit([]); return; }
+    const id = setTimeout(() => api<Credit[]>("/insights/credit", { method: "POST", body: JSON.stringify({ branch_id: branchId, rows: draft.rows }) })
+      .then(setCredit).catch(() => setCredit([])), 400);
+    return () => clearTimeout(id);
+  }, [draft?.report_type, draft?.rows, branchId]);
   if (!enabled) return null;
 
   async function startRecording() {
@@ -217,6 +225,12 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
           {draft.by_rules && <p className="muted">{t.chatByRules}</p>}
           {draft.repeat_of && <p className="muted">{t.lastOrderOf(draft.repeat_of.memo_no, draft.repeat_of.date)}</p>}
           {draft.question && <p className="msg late" role="status">{draft.question}</p>}
+          {credit.map((c) => (
+            <p key={c.party} className="msg error" role="alert">
+              {t.creditWarn(c.party, c.due)}{c.over_limit && ` ${t.creditOver(c.limit!, c.after_order)}`}
+              {Number(c.old_due) > 0 && ` ${t.creditOld(c.old_days, c.old_due)}`}
+            </p>
+          ))}
           <p className="muted">{draft.from_photo ? t.chatCheckPhoto : draft.from_voice ? t.chatCheckVoice : t.chatCheckText}</p>
           <p className={toLook ? "msg late" : "msg ok"} role="status">
             {toLook ? t.chatToLook.replace("{n}", String(toLook)) : t.chatNothingFlagged}</p>

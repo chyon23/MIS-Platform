@@ -4,18 +4,24 @@
 - a DSR's own page: orders today, sales this month, overdue invoices to collect
 - lost shops: regular shops that have not ordered for much longer than usual
 - stock cover: how many days the closing stock lasts at the recent order rate, and how much to reorder
+- credit check: before an order is sent, the shop's dues against its credit limit, and dues older than 60 days
+- a DSR's target for the month, and per shop the popular products it has never bought (what to offer next)
 
 Like the other reports, only each branch's latest accepted file of a day counts.
 """
+import calendar
 import datetime as dt
 import math
 import statistics
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from . import dues
 from .chat import _check
+from .masters import name_norm
+from .reports import selling_days
 from .db import tx
 from .deps import User, require
 from .parse import code_norm
@@ -29,6 +35,9 @@ LOST_MIN_DAYS = 10       # never call a shop lost before this many days without 
 RATE_DAYS = 14           # stock cover uses the average daily order quantity of the last 14 days
 COVER_DAYS = 14          # reorder enough for this many days
 WARN_DAYS_LEFT = 7
+OLD_DUE_DAYS = 60        # dues older than this are a warning on a new order, limit or not
+POPULAR = 5              # cross-sell: the branch's most widely bought products
+CROSS_SELL_SHOPS = 10
 READERS = ("admin", "mis_officer", "approver", "viewer")
 
 
@@ -153,7 +162,20 @@ def dsr_page(dsr: str = Query(min_length=1, max_length=100), branch_id: str | No
                     overdue = {"total": _money(sum((Decimal(i["due"]) for i in items), Decimal(0))), "items": items}
         except ValueError:
             pass  # no party dues report: the page simply has no collection list
-        return {"dsr": dsr.strip(), "date": str(today),
+        # the month's target: this DSR's rows in the branches the user can see (one branch for a submitter)
+        cur.execute("SELECT sum(amount) AS t FROM dsr_targets WHERE month = %s AND dsr_norm = %s"
+                    " AND (%s::uuid IS NULL OR branch_id = %s::uuid)", (month, name_norm(dsr), scope, scope))
+        target = cur.fetchone()["t"]
+        sold = sum((_num(r["data"].get("amount")) for r in sales), Decimal(0))
+        plan = None
+        if target:
+            selling = selling_days(cur, month, calendar.monthrange(today.year, today.month)[1])
+            left = sum(1 for d in selling if d > today)  # today's sales may still come in, so today is not "left"
+            plan = {"target": _money(target), "achieved_pct": float(round(sold / target * 100, 1)),
+                    "selling_days_left": left,
+                    "need_per_day": _money(max(target - sold, Decimal(0)) / left) if left else None}
+        return {"dsr": dsr.strip(), "date": str(today), "target": plan,
+                "cross_sell": cross_sell(cur, today, scope, who),
                 "today": {"memos": len({str(r["data"].get("memo_no")) for r in memos}),
                           "shops": len({(r["data"].get("party") or "").strip().casefold() for r in memos}),
                           "amount": _money(sum((_num(r["data"].get("amount")) for r in memos), Decimal(0)))},
@@ -231,3 +253,93 @@ def get_stock_cover(user: User = Depends(require(*READERS))):
         today = _today(cur)
         return {"as_of": str(today), "rate_days": RATE_DAYS, "cover_days": COVER_DAYS, "warn_days": WARN_DAYS_LEFT,
                 "items": stock_cover(cur, today)}
+
+
+# ---------- cross-sell ----------
+
+def cross_sell(cur, as_of: dt.date, scope: str | None, dsr_norm: str) -> list[dict]:
+    """For the DSR's shops (by order value, last 90 days): the branch's most widely bought products this shop
+    has never ordered. Popular = bought by the most shops in the same branch."""
+    rows = _rows(cur, MEMO, as_of - dt.timedelta(days=LOOKBACK_DAYS), as_of, scope)
+    shops_of: dict[str, dict[str, set]] = {}  # branch -> sku -> shops
+    shop: dict[tuple, dict] = {}
+    for r in rows:
+        d = r["data"]
+        party, sku = name_norm(d.get("party")), code_norm(d.get("sku") or "")
+        if not party or not sku:
+            continue
+        shops_of.setdefault(r["branch"], {}).setdefault(sku, set()).add(party)
+        if name_norm(d.get("dsr")) == dsr_norm:
+            x = shop.setdefault((r["branch"], party), {"branch": r["branch"], "party": (d.get("party") or "").strip(),
+                                                        "value": Decimal(0), "skus": set()})
+            x["value"] += _num(d.get("amount"))
+            x["skus"].add(sku)
+    cur.execute("SELECT code_norm, code, name FROM skus WHERE active")
+    names = {s["code_norm"]: (s["code"], s["name"]) for s in cur.fetchall()}
+    out = []
+    for x in sorted(shop.values(), key=lambda x: -x["value"]):
+        by_shops = shops_of.get(x["branch"], {})
+        popular = sorted(by_shops, key=lambda k: (-len(by_shops[k]), k))[:POPULAR]
+        missing = [k for k in popular if k not in x["skus"]]
+        if missing:
+            out.append({"branch": x["branch"], "party": x["party"],
+                        "offer": [{"sku": names.get(k, (k, ""))[0], "name": names.get(k, (k, ""))[1],
+                                   "shops": len(by_shops[k])} for k in missing]})
+        if len(out) >= CROSS_SELL_SHOPS:
+            break
+    return out
+
+
+# ---------- credit check ----------
+
+def credit_check(cur, branch_id: str, orders: dict[str, Decimal], as_of: dt.date) -> list[dict]:
+    """orders: {party as written: this order's value}. A warning per party that is over its limit with this order,
+    or has dues older than 60 days. Warns only: whether to deliver is the depot's decision."""
+    cur.execute("SELECT code FROM branches WHERE id = %s", (branch_id,))
+    b = cur.fetchone()
+    if not b or not orders:
+        return []
+    cur.execute("SELECT name_norm, credit_limit FROM parties WHERE branch_id = %s AND name_norm = ANY(%s)",
+                (branch_id, [name_norm(p) for p in orders]))
+    limits = {r["name_norm"]: r["credit_limit"] for r in cur.fetchall()}
+    try:
+        owed = {name_norm(p["party"]): p for p in dues.ageing(cur, as_of)["parties"] if p["branch"] == b["code"]}
+    except ValueError:
+        owed = {}  # no party dues report: only a limit with nothing owed, so nothing to warn about
+    out = []
+    for party, value in orders.items():
+        key = name_norm(party)
+        p = owed.get(key)
+        due = Decimal(p["total"]) if p else Decimal(0)
+        old = Decimal(p["d61_90"]) + Decimal(p["d90_plus"]) if p else Decimal(0)
+        limit = limits.get(key)
+        over = limit is not None and due + value > limit
+        if over or old > 0:
+            out.append({"party": party, "due": _money(due), "order": _money(value), "old_due": _money(old),
+                        "old_days": OLD_DUE_DAYS, "limit": _money(limit) if limit is not None else None,
+                        "over_limit": over, "after_order": _money(due + value)})
+    return out
+
+
+def order_values(rows: list[dict]) -> dict[str, Decimal]:
+    out: dict[str, Decimal] = {}
+    for r in rows:
+        party = (r.get("party") or "").strip()
+        if party:
+            out[party] = out.get(party, Decimal(0)) + _num(r.get("amount"))
+    return out
+
+
+class CreditIn(BaseModel):
+    branch_id: str | None = None
+    rows: list[dict[str, str | None]] = Field(max_length=200)
+
+
+@router.post("/credit")
+def post_credit(body: CreditIn, user: User = Depends(require("submitter", *STAFF))):
+    """The confirm screen asks this as the sender edits an order memo draft."""
+    branch = _scope(user, body.branch_id)
+    if not branch:
+        raise HTTPException(422, "branch_id is required")
+    with tx(user.tenant_id, user.id) as cur:
+        return credit_check(cur, branch, order_values(body.rows), _today(cur))

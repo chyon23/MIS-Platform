@@ -190,6 +190,30 @@ class Field(unittest.TestCase):
         d = self.c.get("/insights/last-order", headers=self.sub, params={"party": "সবুজ স্টোর"}).json()
         self.assertEqual((d["repeat_of"]["memo_no"], d["rows"][0]["qty"]), ("W-1", "3"))
 
+    def test_7_credit_target_cross_sell(self):
+        up = lambda kind, csv: self.c.post(f"/masters/{kind}/upload", headers=self.h,
+                                           files={"file": (f"{kind}.csv", csv.encode())}).json()
+        self.assertTrue(up("parties", "Branch code,Party,Credit limit\nDP1,Karim  Traders,1000\nDP1,Calm Shop,99999\n")["saved"])
+        self.assertFalse(up("parties", "Branch code,Party,Credit limit\nXX9,Someone,5\n")["saved"])  # unknown branch
+        month = TODAY.strftime("%Y-%m")
+        self.assertTrue(up("dsr_targets", f"Branch code,DSR,Month,Target amount\nDP1,rasel,{month},100000\n")["saved"])
+        old = TODAY - dt.timedelta(days=75)
+        r = self.c.post("/chat/submit", headers=self.h, json={"branch_id": self.branch, "report_type": "party_dues",
+                        "business_date": str(TODAY), "rows": [
+                            {"party": "Karim Traders", "invoice_no": "I-1", "invoice_date": str(old), "dsr": "Rasel", "due_amount": "700"},
+                            {"party": "Calm Shop", "invoice_no": "I-2", "invoice_date": str(TODAY), "due_amount": "50"}]})
+        self.assertEqual(r.status_code, 201, r.text)
+        warn = self.c.post("/insights/credit", headers=self.sub, json={"rows": [
+            {"party": "karim traders", "amount": "400"}, {"party": "Calm Shop", "amount": "10"}, {"party": "New One", "amount": "5"}]}).json()
+        self.assertEqual(len(warn), 1)  # Calm Shop is within its limit with nothing old; New One owes nothing
+        self.assertEqual((warn[0]["over_limit"], warn[0]["after_order"], warn[0]["old_due"]), (True, "1100.00", "700.00"))
+        page = self.c.get("/insights/dsr", headers=self.sub, params={"dsr": "Rasel"}).json()
+        self.assertEqual(page["target"]["target"], "100000.00")
+        self.assertIsNotNone(page["overdue"])
+        offers = {x["party"]: [o["sku"] for o in x["offer"]] for x in page["cross_sell"]}
+        self.assertEqual(offers.get("Old Shop"), ["CK250"])  # the branch buys Coke widely, Old Shop never did
+        self.assertNotIn("Karim Traders", offers)              # already buys both
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ Setup (Meta WhatsApp Business Cloud API): WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_
 webhook call is checked against its signature), WHATSAPP_VERIFY_TOKEN (Meta's one-time webhook check), and in
 Setup each branch user's WhatsApp number. Unknown numbers get one short answer and nothing else.
 """
+import datetime as dt
 import hashlib
 import hmac
 import json
@@ -16,7 +17,7 @@ from collections import OrderedDict
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 
-from . import whatsapp
+from . import insights, whatsapp
 from .chat import MAX_AUDIO_BYTES, MAX_PHOTO_BYTES, SubmitIn, _audio_ok, _photo_kind, draft_from, submit_draft
 from .db import tx
 from .deps import User
@@ -136,10 +137,17 @@ def _handle(phone: str, msg: dict) -> str:
     draft = draft_from(user, user.branch_id, text, images, recording)
     if not draft.get("report_type"):
         return draft.get("question") or "কোন রিপোর্ট বোঝা গেল না। / Which report is this?"
+    credit = []
+    if draft["report_type"] == insights.MEMO:
+        with tx(user.tenant_id, user.id) as cur:
+            credit = insights.credit_check(cur, user.branch_id, insights.order_values(draft["rows"]),
+                                           dt.date.fromisoformat(draft["business_date"]))
     keep = {k: draft[k] for k in ("report_type", "report_name", "business_date", "rows", "photos")}
     keep["message"] = text
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("INSERT INTO whatsapp_drafts (user_id, tenant_id, draft) VALUES (%s, %s, %s::jsonb)"
                     " ON CONFLICT (user_id) DO UPDATE SET draft = EXCLUDED.draft, created_at = now()",
                     (user.id, user.tenant_id, json.dumps(keep, ensure_ascii=False)))
-    return _summary(draft)
+    return _summary(draft) + "".join(
+        f"\n⚠ {c['party']}: বকেয়া {c['due']}" + (f", সীমা {c['limit']} (অর্ডারসহ {c['after_order']})" if c["over_limit"] else "")
+        + (f", {c['old_days']} দিনের বেশি পুরনো {c['old_due']}" if c["old_due"] != "0.00" else "") for c in credit)

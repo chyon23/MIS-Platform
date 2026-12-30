@@ -642,3 +642,43 @@ CREATE POLICY tenant_isolation ON whatsapp_drafts
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON whatsapp_drafts TO mis_app;
+
+-- Party (shop) master per branch: the credit limit an order is checked against. name_norm = trimmed, single
+-- spaces, case-folded, the same way the order memo's party is compared.
+CREATE TABLE IF NOT EXISTS parties (
+    tenant_id    uuid NOT NULL REFERENCES tenants(id),
+    branch_id    uuid NOT NULL REFERENCES branches(id),
+    name         text NOT NULL,
+    name_norm    text NOT NULL,
+    credit_limit numeric(16,2) CHECK (credit_limit >= 0),
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, branch_id, name_norm)
+);
+-- Monthly sales target per DSR (month = first day of the month), next to the branch target.
+CREATE TABLE IF NOT EXISTS dsr_targets (
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    branch_id  uuid NOT NULL REFERENCES branches(id),
+    month      date NOT NULL CHECK (extract(day FROM month) = 1),
+    dsr        text NOT NULL,
+    dsr_norm   text NOT NULL,
+    amount     numeric(16,2) NOT NULL CHECK (amount >= 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, branch_id, month, dsr_norm)
+);
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['parties','dsr_targets'] LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
+        EXECUTE format('CREATE POLICY tenant_isolation ON %I
+                        USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)
+                        WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)', t);
+        EXECUTE format('DROP POLICY IF EXISTS branch_scope ON %I', t);
+        EXECUTE format('CREATE POLICY branch_scope ON %I AS RESTRICTIVE FOR SELECT
+                        USING ((SELECT app_branch_scope()) IS NULL OR branch_id = ANY((SELECT app_branch_scope())::uuid[]))', t);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON %I TO mis_app', t);
+    END LOOP;
+END
+$$;

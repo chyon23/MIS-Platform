@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, download, Issue } from "./api";
 import { issueText, serverText, useT } from "./i18n";
 
-type Kind = "skus" | "targets";
+type Kind = "skus" | "targets" | "dsr_targets" | "parties";
 interface UploadResult { saved: boolean; inserted?: number; updated?: number; issues: Issue[] }
 interface Sku { code: string; name: string; category: string | null; unit_price: string | null; reorder_level: string | null }
 interface Target { branch_code: string; branch_name: string; amount: string | null }
@@ -119,6 +119,16 @@ export function Masters() {
             </tbody>
           </table>
         </div>
+      </section>
+      <section className="card">
+        <h2>{t.dsrTargetTitle}</h2>
+        <p className="muted">{t.dsrTargetHelp}</p>
+        <UploadBox kind="dsr_targets" onSaved={() => {}} />
+      </section>
+      <section className="card">
+        <h2>{t.partyTitle}</h2>
+        <p className="muted">{t.partyHelp}</p>
+        <UploadBox kind="parties" onSaved={() => {}} />
       </section>
     </div>
   );

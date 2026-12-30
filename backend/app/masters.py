@@ -1,4 +1,5 @@
-"""Master data uploaded from Excel/CSV: SKUs (product list) and monthly branch targets.
+"""Master data uploaded from Excel/CSV: SKUs (product list), monthly branch and DSR targets, and parties (shops)
+with their credit limit.
 A file is saved only if it has no blocking errors; rows are added or updated, never deleted.
 """
 import datetime as dt
@@ -34,7 +35,30 @@ KINDS = {
                    {"name": "amount", "label": "Target amount", "type": "number", "required": True, "min": 0}],
         "example": ["D01", "2027-01", 2500000],
     },
+    "dsr_targets": {
+        "fields": [{"name": "branch_code", "label": "Branch code", "type": "text", "required": True},
+                   {"name": "dsr", "label": "DSR", "type": "text", "required": True},
+                   {"name": "month", "label": "Month", "type": "text", "required": True},
+                   {"name": "amount", "label": "Target amount", "type": "number", "required": True, "min": 0}],
+        "example": ["D01", "Rasel", "2027-01", 450000],
+    },
+    "parties": {
+        "fields": [{"name": "branch_code", "label": "Branch code", "type": "text", "required": True},
+                   {"name": "party", "label": "Party", "type": "text", "required": True},
+                   {"name": "credit_limit", "label": "Credit limit", "type": "number", "min": 0}],
+        "example": ["D01", "Rahim Store", 50000],
+    },
 }
+KEYS = {"skus": ["code"], "targets": ["branch_code", "month"], "dsr_targets": ["branch_code", "dsr", "month"],
+        "parties": ["branch_code", "party"]}
+Kind = Literal["skus", "targets", "dsr_targets", "parties"]
+
+
+def name_norm(text: str) -> str:
+    """How a party or DSR name is compared: trimmed, single spaces, case-folded."""
+    return " ".join(str(text or "").split()).casefold()
+
+
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
@@ -55,7 +79,7 @@ def parse_month(text: str) -> dt.date:
 
 
 @router.get("/{kind}/template")
-def template(kind: Literal["skus", "targets"], user: User = Depends(require(*STAFF))):
+def template(kind: Kind, user: User = Depends(require(*STAFF))):
     buf = io.BytesIO()
     wb = xlsxwriter.Workbook(buf, {"in_memory": True})
     ws = wb.add_worksheet(kind)
@@ -69,7 +93,7 @@ def template(kind: Literal["skus", "targets"], user: User = Depends(require(*STA
 
 
 @router.post("/{kind}/upload")
-def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...), user: User = Depends(require(*STAFF))):
+def upload(kind: Kind, file: UploadFile = File(...), user: User = Depends(require(*STAFF))):
     data = file.file.read(MAX_BYTES + 1)  # plain def: runs in a worker thread, so DB work does not block the event loop
     try:
         file_kind = check_file(file.filename or "upload", data)
@@ -77,7 +101,7 @@ def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...), user:
     except (FileRejected, Unreadable) as e:
         raise HTTPException(422, str(e))
     fields = KINDS[kind]["fields"]
-    key = ["code"] if kind == "skus" else ["branch_code", "month"]
+    key = KEYS[kind]
     present = {norm_header(h) for h in (rows[0] if rows else [])}
     columns = {f["name"]: f["label"] for f in fields if f.get("required") or norm_header(f["label"]) in present}
     records, issues, layout_ok = apply_mapping(rows, 1, columns, fields, key)
@@ -90,12 +114,14 @@ def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...), user:
                 if n in seen:
                     issues.append(issue("duplicate", row, "code", r["code"], first_row=seen[n]))
                 seen.setdefault(n, row)
-        if layout_ok and kind == "targets":
+        if layout_ok and kind != "skus":
             cur.execute("SELECT id, upper(code) AS code FROM branches")
             branches = {b["code"]: b["id"] for b in cur.fetchall()}
             for row, r in records:
                 if r["branch_code"] and code_norm(r["branch_code"]) not in branches:
                     issues.append(issue("unknown_code", row, "branch_code", r["branch_code"]))
+                if "month" not in r:
+                    continue
                 try:
                     r["month"] = parse_month(r["month"]) if r["month"] else None
                 except ValueError:
@@ -119,6 +145,23 @@ def upload(kind: Literal["skus", "targets"], file: UploadFile = File(...), user:
                             (user.tenant_id, r["code"].strip(), code_norm(r["code"]), r["name"], r["category"],
                              r["unit_price"], r.get("reorder_level"), "category" in columns, "unit_price" in columns,
                              "reorder_level" in columns))
+            elif kind == "dsr_targets":
+                cur.execute("""INSERT INTO dsr_targets (tenant_id, branch_id, month, dsr, dsr_norm, amount)
+                               VALUES (%s, %s, %s, %s, %s, %s)
+                               ON CONFLICT (tenant_id, branch_id, month, dsr_norm) DO UPDATE SET dsr = EXCLUDED.dsr,
+                                   amount = EXCLUDED.amount, updated_at = now()
+                               RETURNING (xmax = 0) AS inserted""",
+                            (user.tenant_id, branches[code_norm(r["branch_code"])], r["month"], " ".join(r["dsr"].split()),
+                             name_norm(r["dsr"]), r["amount"]))
+            elif kind == "parties":
+                cur.execute("""INSERT INTO parties (tenant_id, branch_id, name, name_norm, credit_limit)
+                               VALUES (%s, %s, %s, %s, %s)
+                               ON CONFLICT (tenant_id, branch_id, name_norm) DO UPDATE SET name = EXCLUDED.name,
+                                   credit_limit = CASE WHEN %s THEN EXCLUDED.credit_limit ELSE parties.credit_limit END,
+                                   updated_at = now()
+                               RETURNING (xmax = 0) AS inserted""",
+                            (user.tenant_id, branches[code_norm(r["branch_code"])], " ".join(r["party"].split()),
+                             name_norm(r["party"]), r.get("credit_limit"), "credit_limit" in columns))
             else:
                 cur.execute("""INSERT INTO targets (tenant_id, branch_id, month, amount) VALUES (%s, %s, %s, %s)
                                ON CONFLICT (tenant_id, branch_id, month) DO UPDATE SET amount = EXCLUDED.amount,
