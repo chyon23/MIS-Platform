@@ -2,8 +2,10 @@
 #                          "https://mis.office.lan" with "tls internal" below (HTTPS with Caddy's own CA on a LAN)
 {$SITE_ADDRESS::80} {
 	encode zstd gzip
+	# the API's own limits decide; this only has to be above the largest one: a message report with 4 photos of 5 MB
+	# and a 10 MB recording is 30 MB (files are 10 MB, MAX_UPLOAD_MB)
 	request_body {
-		max_size 12MB
+		max_size 32MB
 	}
 
 	handle_path /api/* {

@@ -13,8 +13,15 @@ import io
 import re
 import subprocess
 
-import cv2
-import numpy as np
+import os
+
+# a small JPEG can claim a huge size and take gigabytes to decode: refuse past 40 megapixels (a phone photo is 12-50,
+# so 50 MP phones are first scaled down on the phone side or rejected), and work on at most MAX_SIDE pixels a side
+os.environ.setdefault("OPENCV_IO_MAX_IMAGE_PIXELS", str(40_000_000))
+import cv2  # noqa: E402  (after the limit: OpenCV reads it once, at import)
+import numpy as np  # noqa: E402
+
+MAX_SIDE = 3000
 
 MIN_INLIERS = 25          # below this the photo is not that layout (tuned on the synthetic memos and challans)
 CONFIDENT = 60            # Tesseract word confidence below this marks the cell "check"
@@ -22,9 +29,15 @@ BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 
 def decode(data: bytes) -> np.ndarray:
-    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    try:
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    except cv2.error as e:  # over the pixel limit
+        raise ValueError("image too large") from e
     if img is None:
-        raise ValueError("not an image")
+        raise ValueError("not an image, or larger than 40 megapixels")
+    side = max(img.shape[:2])
+    if side > MAX_SIDE:  # more pixels add time, not accuracy; keeps memory and CPU per photo bounded
+        img = cv2.resize(img, None, fx=MAX_SIDE / side, fy=MAX_SIDE / side, interpolation=cv2.INTER_AREA)
     return img
 
 

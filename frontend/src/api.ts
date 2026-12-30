@@ -52,7 +52,10 @@ export const preferredType = (types: { code: string }[]) =>
 export const rememberType = (code: string) => localStorage.setItem(RT_KEY, code);
 
 // AI availability (server switch and the company's setting), fetched once per page load.
-export interface AiStatus { server_enabled: boolean; mode: "off" | "aggregates" | "content"; model: string }
+export interface AiStatus {
+  server_enabled: boolean; mode: "off" | "aggregates" | "content"; model: string;
+  used_today: number; daily_limit: number; used_month: number; monthly_limit: number;
+}
 let aiStatus: Promise<AiStatus | null> | null = null;
 export const getAiStatus = (refresh = false) => {
   if (!aiStatus || refresh) aiStatus = api<AiStatus>("/ai/status").catch(() => null);

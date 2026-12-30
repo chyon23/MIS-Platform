@@ -2,6 +2,7 @@
 import datetime as dt
 import json
 import os
+import secrets
 
 import psycopg2
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -226,7 +227,9 @@ def list_users(user: User = Depends(require("admin"))):
         cur.execute("SELECT u.id, u.email, u.role, u.branch_id, b.code AS branch_code, u.is_active, u.branch_scope,"
                     " (SELECT array_agg(x.code ORDER BY x.code) FROM branches x WHERE x.id = ANY(u.branch_scope))"
                     " AS scope_codes,"
-                    " u.totp_secret IS NOT NULL AS mfa, u.whatsapp, u.created_at FROM users u"
+                    " u.totp_secret IS NOT NULL AS mfa, u.whatsapp, u.whatsapp_verified_at IS NOT NULL AS whatsapp_verified,"
+                    " CASE WHEN u.whatsapp_verified_at IS NULL AND u.whatsapp_code_at > now() - interval '24 hours'"
+                    " AND u.whatsapp_tries < 5 THEN u.whatsapp_code END AS whatsapp_code, u.created_at FROM users u"
                     " LEFT JOIN branches b ON b.id = u.branch_id ORDER BY u.is_active DESC, u.role, u.email")
         return cur.fetchall()
 
@@ -284,14 +287,18 @@ def update_user(user_id: str, body: UserPatch, user: User = Depends(require("adm
                 cur.execute("SELECT 1 FROM whatsapp_lookup(%s) WHERE user_id <> %s", (number, user_id))
                 if cur.fetchone() or role != "submitter":
                     raise HTTPException(409, "This number is already used, or the user is not a branch user")
-            cur.execute("UPDATE users SET whatsapp = %s WHERE id = %s", (number, user_id))
+            code = f"{secrets.randbelow(10**6):06d}" if number else None  # its owner sends it back from that WhatsApp
+            cur.execute("UPDATE users SET whatsapp = %s, whatsapp_code = %s, whatsapp_code_at = now(), whatsapp_tries = 0,"
+                        " whatsapp_verified_at = NULL WHERE id = %s", (number, code, user_id))
+            changes["whatsapp_code_issued"] = bool(code)
         if body.new_password:
             cur.execute("UPDATE users SET password_hash = %s, must_change_password = true WHERE id = %s",
                         (hash_password(body.new_password), user_id))
             changes["password_reset"] = True
         audit.record(cur, user.tenant_id, user.id, "user.updated", f"user:{user_id}",
                      {k: (str(v) if k == "branch_id" and v else v) for k, v in changes.items()})
-    return {"id": user_id, "role": role, "is_active": active}
+    return {"id": user_id, "role": role, "is_active": active,
+            **({"whatsapp_code": code} if "whatsapp" in body.model_fields_set and body.whatsapp else {})}
 
 
 # ---------- branches ----------

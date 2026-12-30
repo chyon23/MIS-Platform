@@ -125,13 +125,20 @@ class AiAndWhatsApp(unittest.TestCase):
         self.c.put("/ai/settings", headers=self.h, json={"ai_mode": "aggregates"})
         with mock.patch.object(ai, "DAILY_LIMIT", 0):
             self.assertEqual(self.hint().status_code, 429)
+        with mock.patch.object(ai, "MONTHLY_LIMIT", 0):
+            r = self.hint()
+            self.assertEqual((r.status_code, r.json()["detail"]), (429, "Monthly AI limit reached for this company"))
         self.assertEqual(self.fake.requests, [])                          # nothing was ever sent
+        status = self.c.get("/ai/status", headers=self.h).json()
+        self.assertEqual((status["model"], status["monthly_limit"]), (ai.MODEL, ai.MONTHLY_LIMIT))
 
     def test_failed_answer_still_counts(self):
         self.fake.answer("", stop="refusal")                              # the call was made and billed, but unusable
         self.assertEqual(self.hint().status_code, 502)
         with mock.patch.object(ai, "DAILY_LIMIT", 1):
             self.assertEqual(self.hint().status_code, 429)               # so it counts against the daily limit
+        with mock.patch.object(ai, "MONTHLY_LIMIT", 1):
+            self.assertEqual(self.hint().status_code, 429)               # and the monthly one
         self.assertEqual(len(self.fake.requests), 1)
 
     def test_mapping_hint_sends_headers_only(self):

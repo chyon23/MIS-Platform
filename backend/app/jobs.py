@@ -8,6 +8,7 @@
 shortcut: run by Windows Task Scheduler / cron; move to a job queue (procrastinate) when there are more jobs.
 """
 import datetime as dt
+import re
 import json
 import os
 import sys
@@ -225,15 +226,40 @@ def purge_files(now: dt.datetime | None = None) -> list[dict]:
                               AND NOT EXISTS (SELECT 1 FROM layouts l WHERE l.sample_sha256 = s.sha256)
                             FOR UPDATE""", {"cut": cutoff})
             rows = cur.fetchall()
-            if not rows:
-                continue
-            cur.execute("UPDATE submissions SET file_purged_at = now() WHERE id = ANY(%s)", ([r["id"] for r in rows],))
+            if rows:
+                cur.execute("UPDATE submissions SET file_purged_at = now() WHERE id = ANY(%s)", ([r["id"] for r in rows],))
             deleted = sum(delete(tenant_id, sha) for sha in {r["sha256"] for r in rows})
+            evidence = _purge_evidence(cur, tenant_id, cutoff)
+            if not rows and not evidence:
+                continue
             audit.record(cur, tenant_id, None, "retention.purged", None,
                          {"retention_days": days, "submissions": len(rows), "files_deleted": deleted,
-                          "before": cutoff.isoformat()})
-            out.append({"tenant_id": str(tenant_id), "submissions": len(rows), "files_deleted": deleted})
+                          "evidence_deleted": evidence, "before": cutoff.isoformat()})
+            out.append({"tenant_id": str(tenant_id), "submissions": len(rows), "files_deleted": deleted + evidence})
     return out
+
+
+def _purge_evidence(cur, tenant_id, cutoff) -> int:
+    """Photos and voice recordings of message reports (kept as evidence, also when the draft was never sent) older
+    than the retention period, unless something newer or still kept uses the same bytes. Returns files deleted.
+    shortcut: rescans all old chat audit rows each night; keep a high-water mark if the audit log grows very large."""
+    from .files import delete
+    cur.execute("DELETE FROM whatsapp_drafts WHERE created_at < now() - interval '2 days'")  # unconfirmed and expired
+    used = lambda op: ("SELECT DISTINCT jsonb_array_elements_text(details->'photos') AS sha FROM audit_log"
+                       f" WHERE action IN ('chat.read', 'chat.submitted') AND details ? 'photos' AND created_at {op} %s")
+    cur.execute(used("<"), (cutoff,))
+    old = {r["sha"] for r in cur.fetchall() if re.fullmatch(r"[0-9a-f]{64}", r["sha"] or "")}
+    if not old:
+        return 0
+    cur.execute(used(">="), (cutoff,))
+    keep = {r["sha"] for r in cur.fetchall()}
+    cur.execute("""SELECT sha256 AS sha FROM submissions WHERE file_purged_at IS NULL
+                   UNION SELECT sample_sha256 FROM layouts
+                   UNION SELECT sha256 FROM report_runs UNION SELECT pdf_sha256 FROM report_runs""")
+    keep |= {r["sha"] for r in cur.fetchall()}
+    cur.execute("SELECT draft->'photos' AS p FROM whatsapp_drafts")
+    keep |= {sha for r in cur.fetchall() for sha in (r["p"] or [])}
+    return sum(delete(tenant_id, sha) for sha in old - keep)
 
 
 if __name__ == "__main__":

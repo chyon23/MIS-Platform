@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr t
 # OpenCV (Apache-2.0), the build without GUI libraries; numpy pinned with it.
 RUN pip install --no-cache-dir opencv-python-headless==4.10.0.84 numpy==2.2.6
 # Tesseract's own threads fight the service's parallel requests; one each is faster overall.
-ENV OMP_THREAD_LIMIT=1
+ENV OMP_THREAD_LIMIT=1 OPENCV_IO_MAX_IMAGE_PIXELS=40000000
 WORKDIR /app
 COPY reader.py server.py ./
 RUN useradd --system --uid 10003 ocr

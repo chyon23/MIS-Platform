@@ -18,6 +18,18 @@ TODAY = dt.datetime.now(dt.timezone(dt.timedelta(hours=6))).date()
 SKUS = [{"code": "CK250", "name": "Coke 250ml", "unit_price": 480}, {"code": "SP250", "name": "Sprite 250ml", "unit_price": None}]
 
 
+def psycopg2_owner():
+    import contextlib
+
+    import psycopg2
+
+    @contextlib.contextmanager
+    def cursor():
+        with psycopg2.connect(OWNER) as conn, conn.cursor() as cur:
+            yield cur
+    return cursor()
+
+
 class Speech(BaseHTTPRequestHandler):
     heard, prompts = "মেমো ৭০১, রহিম স্টোর, Coke 250ml দুই কেস, Sprite 250ml এক কেস ৫৫০ টাকা দরে", []
 
@@ -166,7 +178,11 @@ class Field(unittest.TestCase):
     def test_6_whatsapp(self):
         bad = self.c.patch(f"/users/{self.sub_id}", headers=self.h, json={"whatsapp": "01712"})
         self.assertEqual(bad.status_code, 422)
-        self.assertEqual(self.c.patch(f"/users/{self.sub_id}", headers=self.h, json={"whatsapp": "+8801712000111"}).status_code, 200)
+        set_no = self.c.patch(f"/users/{self.sub_id}", headers=self.h, json={"whatsapp": "+8801712000111"})
+        self.assertEqual(set_no.status_code, 200)
+        code = set_no.json()["whatsapp_code"]
+        me = next(u for u in self.c.get("/users", headers=self.h).json() if u["id"] == self.sub_id)
+        self.assertEqual((me["whatsapp_verified"], me["whatsapp_code"]), (False, code))
         env = {"WHATSAPP_APP_SECRET": "s3cret", "WHATSAPP_VERIFY_TOKEN": "vt"}
         sent = []
         msg = lambda frm, **m: {"entry": [{"changes": [{"value": {"messages": [{"from": frm, "id": os.urandom(6).hex(), **m}]}}]}]}
@@ -182,6 +198,20 @@ class Field(unittest.TestCase):
             self.assertEqual(post(msg("8801712000111", type="text", text={"body": "x"}), secret="wrong").status_code, 403)
             post(msg("8801999999999", type="text", text={"body": "hello"}))
             self.assertIn("not registered", sent[-1][1])
+            post(msg("8801712000111", type="text", text={"body": "মেমো W-0, সবুজ স্টোর, Coke 250ml এক"}))
+            self.assertIn("not verified", sent[-1][1])                       # set, but not yet proven by its owner
+            wrong = "000000" if code != "000000" else "111111"
+            post(msg("8801999999999", type="text", text={"body": f"MIS {code}"}))
+            self.assertIn("did not match", sent[-1][1])                      # the right code from another phone
+            for _ in range(5):                                                  # guessing: locked after 5 tries
+                post(msg("8801712000111", type="text", text={"body": wrong}))
+            self.assertIn("did not match", sent[-1][1])
+            post(msg("8801712000111", type="text", text={"body": f"MIS {code}"}))
+            self.assertIn("did not match", sent[-1][1])                      # even the right code, now
+            code = self.c.patch(f"/users/{self.sub_id}", headers=self.h, json={"whatsapp": "+8801712000111"}).json()["whatsapp_code"]
+            post(msg("8801712000111", type="text", text={"body": f"MIS {code}"}))  # a new code from Setup
+            self.assertIn("verified", sent[-1][1])
+            self.assertTrue(next(u for u in self.c.get("/users", headers=self.h).json() if u["id"] == self.sub_id)["whatsapp_verified"])
             post(msg("8801712000111", type="text", text={"body": "হ্যাঁ"}))
             self.assertIn("Nothing waiting", sent[-1][1])
             post(msg("8801712000111", type="text", text={"body": "মেমো W-1, সবুজ স্টোর, Coke 250ml তিন কেস"}))
@@ -236,6 +266,25 @@ class Field(unittest.TestCase):
         offers = {x["party"]: [o["sku"] for o in x["offer"]] for x in page["cross_sell"]}
         self.assertEqual(offers.get("Old Shop"), ["CK250"])  # the branch buys Coke widely, Old Shop never did
         self.assertNotIn("Karim Traders", offers)              # already buys both
+
+    def test_9_retention_deletes_evidence(self):
+        """Message-report photos and recordings go after the retention period like uploaded files (this runs last:
+        it purges the whole test company)."""
+        from app import jobs
+        from app.files import storage_root
+        with psycopg2_owner() as cur:
+            cur.execute("SELECT DISTINCT jsonb_array_elements_text(details->'photos') FROM audit_log"
+                        " WHERE action = 'chat.read' AND details ? 'photos'")
+            shas = [r[0] for r in cur.fetchall()]
+            cur.execute("SELECT tenant_id FROM users WHERE email = 'dsr@field.test'")
+            tenant = str(cur.fetchone()[0])
+        self.assertTrue(shas)  # the voice recording of test 1
+        on_disk = lambda: [sha for sha in shas if (storage_root() / tenant / sha).exists()]
+        self.assertEqual(on_disk(), shas)
+        jobs.purge_files(dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=30))
+        self.assertEqual(on_disk(), shas)  # within 90 days: kept
+        jobs.purge_files(dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=200))
+        self.assertEqual(on_disk(), [])
 
     def _collections(self):
         import psycopg2

@@ -70,7 +70,8 @@ class CompanyData(unittest.TestCase):
         users = table(z, "users")
         self.assertEqual(sorted(u["email"] for u in users), ["admin@alpha.test", "mis@alpha.test"])
         self.assertNotIn("password_hash", users[0])
-        self.assertNotIn("totp_secret", users[0])
+        for secret in ("totp_secret", "totp_pending", "totp_last_step", "whatsapp_code"):
+            self.assertNotIn(secret, users[0])
         self.assertNotIn("intake_token", table(z, "branches")[0])
         self.assertEqual(len(table(z, "submission_rows")), 1)
         self.assertEqual(len([n for n in names if n.startswith("files/")]), 1)

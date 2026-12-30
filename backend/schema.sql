@@ -682,3 +682,39 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-- WhatsApp number check: an admin can mistype a number, so a number reports only after its owner proves it, by
+-- sending the one-time code shown in Setup from that WhatsApp (5 tries, 24 hours). Meta vouches for the sender.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_code text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_code_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_tries smallint NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp_verified_at timestamptz;
+CREATE OR REPLACE FUNCTION whatsapp_lookup(p_phone text)
+RETURNS TABLE (tenant_id uuid, user_id uuid, email text, branch_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT tenant_id, id, email, branch_id FROM users
+     WHERE whatsapp = p_phone AND is_active AND role = 'submitter' AND branch_id IS NOT NULL
+       AND whatsapp_verified_at IS NOT NULL
+$$;
+CREATE OR REPLACE FUNCTION whatsapp_verify(p_phone text, p_code text)
+RETURNS TABLE (tenant_id uuid, user_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    RETURN QUERY
+    UPDATE users u SET whatsapp_verified_at = now(), whatsapp_code = NULL, whatsapp_tries = 0
+     WHERE u.whatsapp = p_phone AND u.is_active AND u.role = 'submitter' AND u.whatsapp_verified_at IS NULL
+       AND u.whatsapp_code = p_code AND u.whatsapp_code_at > now() - interval '24 hours' AND u.whatsapp_tries < 5
+    RETURNING u.tenant_id, u.id;
+    IF NOT FOUND THEN
+        UPDATE users u SET whatsapp_tries = least(u.whatsapp_tries + 1, 100)
+         WHERE u.whatsapp = p_phone AND u.whatsapp_verified_at IS NULL;
+    END IF;
+END
+$$;
+REVOKE ALL ON FUNCTION whatsapp_verify(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION whatsapp_verify(text, text) TO mis_app;
+
+-- "The latest file decides the day" orders by received_at. now() is the transaction's start, so a confirm that
+-- waited for another's lock got an earlier time than the file it was built on. clock_timestamp() is when the row is
+-- written: the file written last is the latest.
+ALTER TABLE submissions ALTER COLUMN received_at SET DEFAULT clock_timestamp();

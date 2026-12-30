@@ -7,19 +7,22 @@ the new rows together with them, "বদলাও" (replace) sends the new rows 
 
 Setup (Meta WhatsApp Business Cloud API): WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_APP_SECRET (every
 webhook call is checked against its signature), WHATSAPP_VERIFY_TOKEN (Meta's one-time webhook check), and in
-Setup each branch user's WhatsApp number. Unknown numbers get one short answer and nothing else.
+Setup each branch user's WhatsApp number, which works only after that phone sends back the code Setup shows.
+Unknown numbers get one short answer and nothing else.
 """
 import datetime as dt
 import hashlib
 import hmac
 import json
 import os
+import re
 from collections import OrderedDict
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 
-from . import insights, whatsapp
+from . import audit, insights, whatsapp
+from .ai import BN_DIGITS
 from .chat import (MAX_AUDIO_BYTES, MAX_PHOTO_BYTES, SubmitIn, _audio_ok, _photo_kind, attach_day, draft_from,
                    submit_draft)
 from .db import tx
@@ -113,7 +116,19 @@ def _handle(phone: str, msg: dict) -> str:
         cur.execute("SELECT * FROM whatsapp_lookup(%s)", (phone,))
         who = cur.fetchone()
     if not who:
-        return "এই নম্বরটি কোনো শাখার ব্যবহারকারী হিসেবে যুক্ত নেই। MIS-কে জানান।\nThis number is not registered. Ask your MIS team."
+        code = re.sub(r"\D", "", ((msg.get("text") or {}).get("body", "")).translate(BN_DIGITS))
+        if msg.get("type") == "text" and len(code) == 6:
+            with tx() as cur:
+                cur.execute("SELECT * FROM whatsapp_verify(%s, %s)", (phone, code))
+                done = cur.fetchone()
+            if done:
+                with tx(done["tenant_id"], done["user_id"]) as cur:
+                    audit.record(cur, done["tenant_id"], done["user_id"], "whatsapp.verified", f"user:{done['user_id']}",
+                                 {"number": phone[:6] + "…"})
+                return "নম্বর যাচাই হয়েছে। এখন এখান থেকে রিপোর্ট পাঠাতে পারবেন।\nNumber verified. You can send reports here now."
+            return "কোডটা মেলেনি বা মেয়াদ শেষ। MIS-কে নতুন কোড দিতে বলুন।\nThat code did not match or has expired. Ask MIS for a new one."
+        return "এই নম্বরটি কোনো শাখার ব্যবহারকারী হিসেবে যুক্ত বা যাচাই করা নেই। MIS-কে জানান।\n" \
+               "This number is not registered or not verified. Ask your MIS team."
     user = User(id=str(who["user_id"]), tenant_id=str(who["tenant_id"]), email=who["email"], role="submitter",
                 branch_id=str(who["branch_id"]), mfa=False)
     kind = msg.get("type")

@@ -6,7 +6,7 @@
 - AI never produces a number that reaches a report: summaries are checked number by number, KPI answers are
   computed by code after the model only picks which KPI, date and branch the question means.
 - AI output is a proposal (mapping hints, a draft summary) that a person accepts; nothing is changed by AI.
-- Every call is audited (purpose, model, tokens, a hash of what was sent) and capped per company per day.
+- Every call is audited (purpose, model, tokens, a hash of what was sent) and capped per company per day and month.
 """
 import base64
 import hashlib
@@ -21,8 +21,11 @@ from fastapi import HTTPException
 from . import audit
 from .db import tx
 
-MODEL = os.environ.get("AI_MODEL", "claude-opus-5-6")
+# Sonnet: reading a memo or a message does not need the largest model, and costs about half per token; set
+# AI_MODEL=claude-opus-5-6 for harder handwriting, or claude-haiku-5-5 for the lowest cost (measure accuracy first)
+MODEL = os.environ.get("AI_MODEL", "claude-sonnet-5-6")
 DAILY_LIMIT = int(os.environ.get("AI_DAILY_LIMIT", "200"))
+MONTHLY_LIMIT = int(os.environ.get("AI_MONTHLY_LIMIT", "3000"))  # calls per company per calendar month (Dhaka)
 _client: anthropic.Anthropic | None = None
 
 
@@ -48,9 +51,22 @@ def require_ai(cur, mode: str = "aggregates") -> None:
         raise HTTPException(503, "AI is not enabled on this server")
     if MODES.index(tenant_mode(cur)) < MODES.index(mode):
         raise HTTPException(403, "This AI feature is turned off for this company; an admin can turn it on in Setup")
-    cur.execute("SELECT count(*) AS n FROM audit_log WHERE action = 'ai.call' AND created_at > now() - interval '1 day'")
-    if cur.fetchone()["n"] >= DAILY_LIMIT:
+    day, month = usage(cur)
+    if day >= DAILY_LIMIT:
         raise HTTPException(429, "Daily AI limit reached for this company")
+    if month >= MONTHLY_LIMIT:
+        raise HTTPException(429, "Monthly AI limit reached for this company")
+
+
+def usage(cur) -> tuple[int, int]:
+    """AI calls in the last 24 hours, and this calendar month (Bangladesh time)."""
+    cur.execute("""WITH m AS (SELECT date_trunc('month', now() AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka' AS start)
+                   SELECT count(*) FILTER (WHERE created_at > now() - interval '1 day') AS day,
+                          count(*) FILTER (WHERE created_at >= m.start) AS month
+                     FROM audit_log, m WHERE action = 'ai.call'
+                      AND created_at >= least(m.start, now() - interval '1 day')""")
+    r = cur.fetchone()
+    return r["day"], r["month"]
 
 
 def client() -> anthropic.Anthropic:

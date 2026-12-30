@@ -76,7 +76,7 @@ cd ..\frontend; npm install; npm run dev                    # UI: http://localho
 
 ## Phase 3: constrained AI (done)
 
-Claude (Anthropic SDK, `claude-opus-5-6`), off until the server enables it and a company's admin turns it on. Only column names, KPI names and computed totals are sent, never rows; every call audited and capped per day.
+Claude (Anthropic SDK, `claude-sonnet-5-6` by default, `AI_MODEL` to change), off until the server enables it and a company's admin turns it on. Only column names, KPI names and computed totals are sent, never rows; every call audited and capped per company per day (`AI_DAILY_LIMIT`) and per calendar month (`AI_MONTHLY_LIMIT`, default 3000).
 - **Mapping suggestions** on the format screen (fills only empty choices; a person saves).
 - **Report summary drafts** in Bangla or English; every number must appear in the report's figures (dates checked whole), else standard text is used. Included in the report email, labelled.
 - **Ask tab:** a question in Bangla or English becomes "KPI, branch, date"; the figure is computed by code and labelled Verified with its source.

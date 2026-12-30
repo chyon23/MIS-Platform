@@ -83,10 +83,11 @@ backups and backup key. Nothing is shared with other customers.
    (on your own PC, `ant auth login` also works for trying it out).
 2. In `.env.prod`: `AI_ENABLED=true` and `ANTHROPIC_API_KEY=...`, then `docker compose -f docker-compose.prod.yml up -d`.
 3. Each company's admin turns it on in Setup > AI features ("On: column names, KPI names and totals only").
-- Model: `claude-opus-5-6` (set `AI_MODEL` to change). It needs 30-day data retention on the Anthropic account;
-  for a zero-data-retention account use `claude-opus-5-5`.
+- Model: `claude-sonnet-5-6` by default, cheaper than Opus and enough for memos and messages. Set `AI_MODEL` to
+  change it: `claude-opus-5-6` for hard handwriting (needs 30-day data retention on the Anthropic account),
+  `claude-haiku-5-5` for the lowest cost. Measure accuracy on real memos before switching down.
 - What is sent: column headers, field and KPI names, branch codes/names and computed totals. Never file rows,
-  people's names or IDs. Every call is in the audit log with its token count; `AI_DAILY_LIMIT` caps calls per company per day.
+  people's names or IDs. Every call is in the audit log with its token count; `AI_DAILY_LIMIT` caps calls per company per day and `AI_MONTHLY_LIMIT` (default 3000) per calendar month; Setup shows the use so far.
 - What AI does: suggests column mappings (a person saves them), drafts report summaries (every number is checked
   against the report; a draft with an unknown number is replaced by standard text), and turns a question into
   "which KPI, branch and date" (the figure itself is computed from accepted files).

@@ -6,8 +6,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from . import audit
-from .ai import (MODEL, AiFailed, ask_json, ask_text, require_ai, server_enabled, tenant_mode,
+from . import ai, audit
+from .ai import (MODEL, AiFailed, ask_json, ask_text, require_ai, server_enabled, tenant_mode, usage,
                  unverified_numbers)
 from .db import tx
 from .deps import User, require
@@ -27,7 +27,9 @@ def _fail(e: AiFailed):
 @router.get("/status")
 def status(user: User = Depends(require(*READERS))):
     with tx(user.tenant_id, user.id) as cur:
-        return {"server_enabled": server_enabled(), "mode": tenant_mode(cur), "model": MODEL}
+        day, month = usage(cur)
+        return {"server_enabled": server_enabled(), "mode": tenant_mode(cur), "model": MODEL,
+                "used_today": day, "daily_limit": ai.DAILY_LIMIT, "used_month": month, "monthly_limit": ai.MONTHLY_LIMIT}
 
 
 class SettingsIn(BaseModel):

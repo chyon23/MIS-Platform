@@ -31,7 +31,7 @@ TABLES = ["whatsapp_drafts", "parties", "dsr_targets", "holidays", "layouts", "a
           "report_recipients", "report_schedules", "report_runs", "submission_rows", "submissions", "mappings",
           "targets", "skus", "api_keys", "feed_keys", "tenant_settings", "audit_log", "users", "branches",
           "report_types"]
-SECRET_COLUMNS = {"users": {"password_hash", "totp_secret", "totp_last_step"}, "api_keys": {"secret_hash"},
+SECRET_COLUMNS = {"users": {"password_hash", "totp_secret", "totp_pending", "totp_last_step", "whatsapp_code"}, "api_keys": {"secret_hash"},
                   "feed_keys": {"secret_hash"}, "branches": {"intake_token"}}
 
 README = """Company data export

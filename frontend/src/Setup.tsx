@@ -8,6 +8,7 @@ interface BranchRow extends Branch { intake_token?: string; intake_address?: str
 interface UserRow {
   id: string; email: string; role: Role; branch_id: string | null; branch_code: string | null;
   is_active: boolean; mfa: boolean; branch_scope: string[] | null; scope_codes: string[] | null; whatsapp: string | null;
+  whatsapp_verified: boolean; whatsapp_code: string | null;
 }
 interface Rule { type: "product" | "sum" | "lte" | "group_total" | "not_seen_before"; fields: string[]; equals: string; severity: "block" | "warn" }
 const ruleText = (r: Rule) => (r.type === "lte" ? `${r.fields[0]} ≤ ${r.equals}`
@@ -175,6 +176,11 @@ function Users({ me }: { me: Me }) {
                       <input className="phone" aria-label={t.whatsappNo} placeholder={t.whatsappNo} defaultValue={u.whatsapp ?? ""}
                              key={u.whatsapp ?? ""} onBlur={(e) => e.target.value.trim() !== (u.whatsapp ?? "")
                                && run(`/users/${u.id}`, "PATCH", { whatsapp: e.target.value.trim() }, t.saved)} />
+                    )}
+                    {u.role === "submitter" && u.whatsapp && (
+                      <small className={u.whatsapp_verified ? "muted" : "warn-text"}>
+                        {u.whatsapp_verified ? t.waVerified : u.whatsapp_code ? t.waCode(u.whatsapp_code) : t.waExpired}
+                      </small>
                     )}
                     {u.role === "submitter" ? null : u.role === "viewer" ? <ScopeEditor key={(u.branch_scope ?? []).join()} u={u} branches={branches} run={run} />
                       : <span className="muted">—</span>}
@@ -950,7 +956,7 @@ function AiSettings() {
                    onChange={() => run("/ai/settings", "PUT", { ai_mode: "content" }, t.saved)} />
             {t.aiContent}
           </label>
-          <small className="muted">{t.model}: {status.model}</small>
+          <small className="muted">{t.model}: {status.model} · {t.aiUse(status.used_today, status.daily_limit, status.used_month, status.monthly_limit)}</small>
         </div>
       )}
       {msg && <p className={`msg ${msg.kind}`} role="status">{msg.text}</p>}

@@ -334,3 +334,5 @@ td.check { background: var(--late-bg); }
 /* a key-less day's rows already sent earlier: below a line, muted, still editable */
 .chat-draft tr.earlier td { background: var(--surface-2, #f4f4f2); }
 .chat-draft tr.earlier:not(.earlier + .earlier) td { border-top: 2px solid var(--ink); }
+
+.warn-text { color: var(--late, #8a5a00); display: block; max-width: 22rem; }
