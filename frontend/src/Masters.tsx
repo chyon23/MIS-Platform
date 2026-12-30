@@ -66,13 +66,18 @@ export function Masters() {
   const [skus, setSkus] = useState<{ total: number; items: Sku[] }>({ total: 0, items: [] });
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
   const [targets, setTargets] = useState<Target[]>([]);
+  const [dsrTargets, setDsrTargets] = useState<{ branch_code: string; dsr: string; amount: string }[]>([]);
+  const [parties, setParties] = useState<{ branch_code: string; name: string; credit_limit: string | null }[]>([]);
 
   const loadSkus = useCallback(() => {
     api<{ total: number; items: Sku[] }>(`/masters/skus?${new URLSearchParams({ q })}`).then(setSkus);
   }, [q]);
   const loadTargets = useCallback(() => {
     api<{ items: Target[] }>(`/masters/targets?${new URLSearchParams({ month })}`).then((r) => setTargets(r.items));
+    api<{ items: typeof dsrTargets }>(`/masters/dsr_targets?${new URLSearchParams({ month })}`).then((r) => setDsrTargets(r.items));
   }, [month]);
+  const loadParties = useCallback(() => { api<typeof parties>("/masters/parties").then(setParties); }, []);
+  useEffect(loadParties, [loadParties]);
   useEffect(loadSkus, [loadSkus]);
   useEffect(loadTargets, [loadTargets]);
 
@@ -121,14 +126,29 @@ export function Masters() {
         </div>
       </section>
       <section className="card">
-        <h2>{t.dsrTargetTitle}</h2>
+        <h2>{t.dsrTargetTitle} <small className="muted">({month})</small></h2>
         <p className="muted">{t.dsrTargetHelp}</p>
-        <UploadBox kind="dsr_targets" onSaved={() => {}} />
+        <UploadBox kind="dsr_targets" onSaved={loadTargets} />
+        {dsrTargets.length > 0 && (
+          <div className="table-wrap"><table>
+            <thead><tr><th>{t.colBranch}</th><th>DSR</th><th className="num">{t.targetAmount}</th></tr></thead>
+            <tbody>{dsrTargets.map((r) => (
+              <tr key={`${r.branch_code}-${r.dsr}`}><td>{r.branch_code}</td><td>{r.dsr}</td><td className="num">{money(r.amount)}</td></tr>))}</tbody>
+          </table></div>
+        )}
       </section>
       <section className="card">
-        <h2>{t.partyTitle}</h2>
+        <h2>{t.partyTitle} <small className="muted">({parties.length})</small></h2>
         <p className="muted">{t.partyHelp}</p>
-        <UploadBox kind="parties" onSaved={() => {}} />
+        <UploadBox kind="parties" onSaved={loadParties} />
+        {parties.length > 0 && (
+          <div className="table-wrap"><table>
+            <thead><tr><th>{t.colBranch}</th><th>{t.party}</th><th className="num">{t.creditLimit}</th></tr></thead>
+            <tbody>{parties.map((r) => (
+              <tr key={`${r.branch_code}-${r.name}`}><td>{r.branch_code}</td><td>{r.name}</td>
+                <td className="num">{r.credit_limit === null ? "—" : money(r.credit_limit)}</td></tr>))}</tbody>
+          </table></div>
+        )}
       </section>
     </div>
   );

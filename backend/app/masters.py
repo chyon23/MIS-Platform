@@ -201,3 +201,23 @@ def list_targets(month: str | None = None, user: User = Depends(current_user)):
                     " WHERE %s::uuid IS NULL OR b.id = %s::uuid ORDER BY b.code",
                     (first, user.branch_id, user.branch_id))
         return {"month": first.isoformat()[:7], "items": cur.fetchall()}
+
+
+@router.get("/parties")
+def list_parties(user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT b.code AS branch_code, p.name, p.credit_limit FROM parties p JOIN branches b ON b.id = p.branch_id"
+                    " ORDER BY b.code, p.name_norm LIMIT 500")
+        return cur.fetchall()
+
+
+@router.get("/dsr_targets")
+def list_dsr_targets(month: str | None = None, user: User = Depends(require(*STAFF))):
+    try:
+        first = parse_month(month) if month else dt.date.today().replace(day=1)
+    except ValueError:
+        raise HTTPException(422, "Month must look like 2027-01")
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT b.code AS branch_code, t.dsr, t.amount FROM dsr_targets t JOIN branches b ON b.id = t.branch_id"
+                    " WHERE t.month = %s ORDER BY b.code, t.dsr_norm", (first,))
+        return {"month": first.isoformat()[:7], "items": cur.fetchall()}

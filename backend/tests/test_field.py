@@ -197,6 +197,10 @@ class Field(unittest.TestCase):
         self.assertFalse(up("parties", "Branch code,Party,Credit limit\nXX9,Someone,5\n")["saved"])  # unknown branch
         month = TODAY.strftime("%Y-%m")
         self.assertTrue(up("dsr_targets", f"Branch code,DSR,Month,Target amount\nDP1,rasel,{month},100000\n")["saved"])
+        listed = {p["name"]: p["credit_limit"] for p in self.c.get("/masters/parties", headers=self.h).json()}
+        self.assertEqual(float(listed["Karim Traders"]), 1000)  # extra spaces in the file are tidied
+        self.assertEqual([t["dsr"] for t in self.c.get("/masters/dsr_targets", headers=self.h, params={"month": month}).json()["items"]],
+                         ["rasel"])
         old = TODAY - dt.timedelta(days=75)
         r = self.c.post("/chat/submit", headers=self.h, json={"branch_id": self.branch, "report_type": "party_dues",
                         "business_date": str(TODAY), "rows": [
