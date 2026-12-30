@@ -94,8 +94,9 @@ class ChatReport(unittest.TestCase):
 
     def test_needs_content_mode(self):
         self.c.put("/ai/settings", headers=self.h, json={"ai_mode": "aggregates"})
-        self.assertFalse(self.c.get("/chat/enabled", headers=self.sub).json()["enabled"])
-        self.assertEqual(self.read("sales 500").status_code, 403)
+        on = self.c.get("/chat/enabled", headers=self.sub).json()
+        self.assertEqual((on["ai"], on["rules"]), (False, True))  # the order memo is still read without AI
+        self.assertEqual(self.read("sales 500").status_code, 422)  # not an order: nothing reads it, no AI call
         self.assertEqual(self.fake.requests, [])
 
     def test_message_to_submission(self):
@@ -188,9 +189,9 @@ class ChatReport(unittest.TestCase):
             self.assertEqual(self.c.post("/chat/read", headers=self.sub, files=ogg).status_code, 422)  # heard nothing
             SpeechStub.heard = "আজ রাসেল বিক্রি চুরাশি হাজার"
             self.c.put("/ai/settings", headers=self.h, json={"ai_mode": "aggregates"})
-            n = len(SpeechStub.received)
-            self.assertEqual(self.c.post("/chat/read", headers=self.sub, files=ogg).status_code, 403)
-            self.assertEqual(len(SpeechStub.received), n)                       # no transcription when the reader is off
+            n, calls = len(SpeechStub.received), len(self.fake.requests)
+            self.assertEqual(self.c.post("/chat/read", headers=self.sub, files=ogg).status_code, 422)
+            self.assertEqual((len(SpeechStub.received), len(self.fake.requests)), (n + 1, calls))  # rules only, no AI
 
     def test_unclear_cells_and_repeat_photo(self):
         photo = b"\x89PNG\r\n\x1a\n" + b"repeat-me" * 8

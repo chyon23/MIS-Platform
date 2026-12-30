@@ -50,3 +50,47 @@ def send_document(to: list[str], filename: str, data: bytes, mime: str, params: 
             if r.status_code >= 300:
                 raise WhatsAppError(f"message to {number[:6]}… failed ({r.status_code}): {r.text[:200]}")
     return True
+
+
+def _base() -> str:
+    return f"{_cfg('WHATSAPP_API_BASE', 'https://graph.facebook.com').rstrip('/')}/{_cfg('WHATSAPP_API_VERSION', 'v23.0')}"
+
+
+def _headers() -> dict:
+    return {"Authorization": f"Bearer {_cfg('WHATSAPP_TOKEN')}"}
+
+
+def can_reply() -> bool:
+    return bool(_cfg("WHATSAPP_TOKEN") and _cfg("WHATSAPP_PHONE_NUMBER_ID"))
+
+
+def send_text(to: str, body: str) -> bool:
+    """A plain reply. Free-form text is allowed within 24 hours of the person's own message, so this is only used
+    to answer a message they sent. True if sent, False in dry-run."""
+    if not can_reply():
+        print(f"[dry-run whatsapp reply] to={to[:6]}… chars={len(body)}")
+        return False
+    r = httpx.post(f"{_base()}/{_cfg('WHATSAPP_PHONE_NUMBER_ID')}/messages", headers=_headers(), timeout=30,
+                   json={"messaging_product": "whatsapp", "to": to.lstrip("+"), "type": "text",
+                         "text": {"body": body[:4000]}})
+    if r.status_code >= 300:
+        raise WhatsAppError(f"reply to {to[:6]}… failed ({r.status_code}): {r.text[:200]}")
+    return True
+
+
+def download(media_id: str, limit: int) -> bytes:
+    """A photo or voice note someone sent: Meta gives a short-lived URL that needs the same token."""
+    if not re.fullmatch(r"\d{1,30}", media_id):
+        raise WhatsAppError("bad media id")
+    with httpx.Client(timeout=60, headers=_headers()) as http:
+        meta = http.get(f"{_base()}/{media_id}")
+        if meta.status_code >= 300:
+            raise WhatsAppError(f"media lookup failed ({meta.status_code})")
+        if int(meta.json().get("file_size") or 0) > limit:
+            raise WhatsAppError("file too large")
+        data = http.get(meta.json()["url"])
+        if data.status_code >= 300:
+            raise WhatsAppError(f"media download failed ({data.status_code})")
+        if len(data.content) > limit:
+            raise WhatsAppError("file too large")
+        return data.content

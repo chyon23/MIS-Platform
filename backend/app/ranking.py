@@ -142,6 +142,33 @@ def ranking_people(end: dt.date | None = None, days: int = Query(30, ge=7, le=92
 
 # ---------- morning summary ----------
 
+def field_lines(cur, day: dt.date) -> tuple[list[str], list[str]]:
+    """Distributor lines: dues over 90 days, shops that stopped ordering, stock about to run out. Empty without data."""
+    from . import dues, insights
+    en, bn = [], []
+    try:
+        a = dues.ageing(cur, day)
+        if Decimal(a["total"]["d90_plus"]) > 0:
+            top = a["dsrs"][0] if a["dsrs"] else None
+            en += [f"Dues over 90 days: Tk {a['total']['d90_plus']}"
+                   + (f"; most overdue: {top['dsr']} (Tk {top['overdue']})" if top else ""), ""]
+            bn += [f"৯০ দিনের বেশি বকেয়া: {a['total']['d90_plus']} টাকা"
+                   + (f"; সবচেয়ে বেশি: {top['dsr']} ({top['overdue']} টাকা)" if top else ""), ""]
+    except ValueError:
+        pass  # no party dues report in this company
+    lost = insights.lost_shops(cur, day)
+    if lost:
+        names = ", ".join(f"{x['party']} ({x['days_since']}d)" for x in lost[:3])
+        en += [f"Regular shops not ordering: {len(lost)} ({names})", ""]
+        bn += [f"নিয়মিত দোকান অর্ডার দিচ্ছে না: {len(lost)}টি ({names})", ""]
+    low = insights.stock_cover(cur, day)
+    if low:
+        names = ", ".join(f"{x['sku']} @{x['branch']} {x['days_left']}d" for x in low[:3])
+        en += [f"Stock running out within {insights.WARN_DAYS_LEFT} days: {len(low)} ({names})", ""]
+        bn += [f"{insights.WARN_DAYS_LEFT} দিনের মধ্যে স্টক শেষ হবে: {len(low)}টি ({names})", ""]
+    return en, bn
+
+
 def summary_text(cur, day: dt.date) -> tuple[str, str]:
     """(subject, body) for one company and one business day. English first, Bangla below, like the other emails.
     No company name: the app role cannot read tenant names (by design)."""
@@ -166,16 +193,19 @@ def summary_text(cur, day: dt.date) -> tuple[str, str]:
     worst = [r for r in branch_ranking(cur, day - dt.timedelta(days=29), day) if r["expected"]][-3:]
     worst_en = [f"- {r['name']}: {r['on_time_pct']}% on time, {r['missing']} missing, {r['rejected_files']} sent back"
                 for r in reversed(worst)]
+    field_en, field_bn = field_lines(cur, day)
     subject = f"MIS summary for {day} / {day} তারিখের সারাংশ"
     body = "\n".join([
         f"MIS summary for {day}", "",
         "Files", *(lines_en or ["- no reports expected"]), "",
         f"KPI alerts ({len(alerts)})", *(alert_en or ["- none"]), "",
         "Least punctual branches, last 30 days", *(worst_en or ["- not enough data yet"]), "",
+        *field_en,
         "Figures are only from accepted files. Details are in the portal.", "",
         "---", f"{day} তারিখের MIS সারাংশ", "",
         "ফাইল", *(lines_bn or ["- কোনো রিপোর্ট প্রত্যাশিত ছিল না"]), "",
         f"KPI সতর্কতা: {len(alerts)}টি (বিস্তারিত উপরে ও KPI ট্যাবে)", "",
+        *field_bn,
         "শুধু গৃহীত ফাইলের সংখ্যা ধরা হয়েছে। বিস্তারিত পোর্টালে।"])
     return subject, body
 

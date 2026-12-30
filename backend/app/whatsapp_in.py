@@ -1,0 +1,145 @@
+"""Report by WhatsApp: a DSR writes, sends a memo photo or a voice note to the company's WhatsApp number.
+
+Same reader and checks as the portal (chat.draft_from). The system replies with what it read; nothing is saved until
+the sender answers "হ্যাঁ" (yes). "না" (no) drops it. A new message replaces an unconfirmed draft.
+
+Setup (Meta WhatsApp Business Cloud API): WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID, WHATSAPP_APP_SECRET (every
+webhook call is checked against its signature), WHATSAPP_VERIFY_TOKEN (Meta's one-time webhook check), and in
+Setup each branch user's WhatsApp number. Unknown numbers get one short answer and nothing else.
+"""
+import hashlib
+import hmac
+import json
+import os
+from collections import OrderedDict
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
+
+from . import whatsapp
+from .chat import MAX_AUDIO_BYTES, MAX_PHOTO_BYTES, SubmitIn, _audio_ok, _photo_kind, draft_from, submit_draft
+from .db import tx
+from .deps import User
+
+router = APIRouter(prefix="/whatsapp")
+YES = {"হ্যাঁ", "হ্যা", "হা", "হাঁ", "yes", "y", "ok", "ঠিক", "ঠিক আছে", "confirm", "ha", "hya"}
+NO = {"না", "no", "n", "বাতিল", "cancel", "na"}
+DRAFT_HOURS = 24
+_seen: OrderedDict = OrderedDict()  # shortcut: message ids in memory, so a restart may re-read a redelivered message
+
+
+@router.get("/webhook")
+def verify(mode: str = Query("", alias="hub.mode"), token: str = Query("", alias="hub.verify_token"),
+           challenge: str = Query("", alias="hub.challenge")):
+    expected = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
+    if mode == "subscribe" and expected and hmac.compare_digest(token, expected):
+        return PlainTextResponse(challenge)
+    raise HTTPException(403, "Verification failed")
+
+
+@router.post("/webhook")
+async def receive(request: Request, background: BackgroundTasks):
+    secret = os.environ.get("WHATSAPP_APP_SECRET", "")
+    if not secret:
+        raise HTTPException(503, "WhatsApp is not set up on this server")
+    body = await request.body()
+    sent = request.headers.get("X-Hub-Signature-256", "")
+    if not hmac.compare_digest(sent, "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()):
+        raise HTTPException(403, "Bad signature")
+    data = await request.json()
+    for entry in data.get("entry", []):
+        for change in entry.get("changes", []):
+            for msg in change.get("value", {}).get("messages", []):
+                mid = msg.get("id", "")
+                if mid in _seen:
+                    continue
+                _seen[mid] = True
+                if len(_seen) > 5000:
+                    _seen.popitem(last=False)
+                background.add_task(handle, msg)  # answer Meta at once; reading a voice note takes a while
+    return {"ok": True}
+
+
+def _issue(x: dict) -> str:
+    where = " ".join(str(p) for p in (x.get("row") and f"#{x['row']}", x.get("field")) if p)
+    return f"{where}: {x['code']}" if where else x["code"]
+
+
+def _summary(draft: dict) -> str:
+    lines = [f"{draft['report_name']} · {draft['business_date']}"]
+    for i, r in enumerate(draft["rows"][:20], 1):
+        lines.append(f"{i}. " + ", ".join(f"{k}: {v}" for k, v in r.items() if v and k != "line_no"))
+    if len(draft["rows"]) > 20:
+        lines.append(f"... +{len(draft['rows']) - 20}")
+    problems = [x for x in draft.get("issues", []) if x.get("severity") != "info"]
+    if problems:
+        lines.append(f"⚠ {len(problems)} problem(s) / সমস্যা: " + "; ".join(_issue(x) for x in problems[:3]))
+    if draft.get("question"):
+        lines.append(draft["question"])
+    lines.append("ঠিক থাকলে 'হ্যাঁ' লিখুন, বাতিল করতে 'না'। ভুল থাকলে ঠিক করে আবার পাঠান।\n"
+                 "Reply 'yes' to send, 'no' to cancel, or send it again corrected.")
+    return "\n".join(lines)
+
+
+def handle(msg: dict) -> None:
+    phone = "+" + str(msg.get("from", "")).lstrip("+")
+    try:
+        reply = _handle(phone, msg)
+    except HTTPException as e:
+        reply = f"পড়া গেল না / Could not read it: {e.detail}"
+    except whatsapp.WhatsAppError as e:
+        reply = f"ফাইল আনা গেল না / Could not fetch the file: {e}"
+    if reply:
+        try:
+            whatsapp.send_text(phone, reply)
+        except whatsapp.WhatsAppError as e:
+            print(f"whatsapp reply failed: {e}")
+
+
+def _handle(phone: str, msg: dict) -> str:
+    with tx() as cur:
+        cur.execute("SELECT * FROM whatsapp_lookup(%s)", (phone,))
+        who = cur.fetchone()
+    if not who:
+        return "এই নম্বরটি কোনো শাখার ব্যবহারকারী হিসেবে যুক্ত নেই। MIS-কে জানান।\nThis number is not registered. Ask your MIS team."
+    user = User(id=str(who["user_id"]), tenant_id=str(who["tenant_id"]), email=who["email"], role="submitter",
+                branch_id=str(who["branch_id"]), mfa=False)
+    kind = msg.get("type")
+    text = (msg.get("text") or {}).get("body", "").strip() if kind == "text" else ""
+    if kind == "text" and text.casefold() in YES | NO:
+        with tx(user.tenant_id, user.id) as cur:
+            cur.execute("DELETE FROM whatsapp_drafts WHERE user_id = %s AND created_at > now() - %s * interval '1 hour'"
+                        " RETURNING draft", (user.id, DRAFT_HOURS))
+            row = cur.fetchone()
+        if not row:
+            return "পাঠানোর মতো কোনো খসড়া নেই। আগে রিপোর্টটা পাঠান।\nNothing waiting to be sent. Send the report first."
+        if text.casefold() in NO:
+            return "বাতিল করা হলো। / Cancelled."
+        d = row["draft"]
+        result = submit_draft(user, user.branch_id, SubmitIn(report_type=d["report_type"], business_date=d["business_date"],
+                                                             rows=d["rows"], photos=d["photos"], message=d.get("message", "")))
+        if result["processing"] == "rejected":
+            return "ফেরত এসেছে, ঠিক করে আবার পাঠান। / Sent back, please correct and send again:\n" + "\n".join(
+                _issue(i) for i in result["issues"] if i.get("severity") == "block")[:1500]
+        return "জমা হয়েছে। ধন্যবাদ! / Received, thank you." + (" (দেরিতে / late)" if result.get("late") else "")
+    images, recording = [], b""
+    if kind == "image":
+        data = whatsapp.download(msg["image"]["id"], MAX_PHOTO_BYTES)
+        images = [(_photo_kind(data), data)]
+        text = (msg["image"].get("caption") or "").strip()
+    elif kind == "audio":
+        recording = whatsapp.download(msg["audio"]["id"], MAX_AUDIO_BYTES)
+        if not _audio_ok(recording):
+            raise HTTPException(422, "Unsupported recording format")
+    elif kind != "text" or not text:
+        return "লেখা, মেমোর ছবি বা ভয়েস পাঠান। / Send text, a memo photo or a voice note."
+    draft = draft_from(user, user.branch_id, text, images, recording)
+    if not draft.get("report_type"):
+        return draft.get("question") or "কোন রিপোর্ট বোঝা গেল না। / Which report is this?"
+    keep = {k: draft[k] for k in ("report_type", "report_name", "business_date", "rows", "photos")}
+    keep["message"] = text
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("INSERT INTO whatsapp_drafts (user_id, tenant_id, draft) VALUES (%s, %s, %s::jsonb)"
+                    " ON CONFLICT (user_id) DO UPDATE SET draft = EXCLUDED.draft, created_at = now()",
+                    (user.id, user.tenant_id, json.dumps(keep, ensure_ascii=False)))
+    return _summary(draft)

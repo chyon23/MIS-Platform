@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, Board, Branch, Issue, Me, preferredType, Processing, ReportType, rememberType, Submission } from "./api";
 import { issueText, serverText, time, today, useT } from "./i18n";
 import { ChatReport } from "./ChatReport";
+import { DsrPage } from "./Field";
 import { ProcessingBadge, StatusBadge } from "./StatusBoard";
 
 export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] }) {
@@ -86,6 +87,7 @@ export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] 
       )}
 
       <ChatReport branchId={isSubmitter ? null : branchId} onSent={refresh} />
+      {isSubmitter && reportTypes.some((rt) => rt.code === "order_memo") && <DsrPage branchId={null} />}
 
       <form className="card" onSubmit={submit}>
         <h2>{t.tabUpload}</h2>

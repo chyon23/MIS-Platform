@@ -24,7 +24,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from . import audit, layouts
+from . import audit, layouts, rules_reader
 from .ai import AiFailed, ask_json, numbers_in, require_ai, server_enabled, tenant_mode
 from .db import tx
 from .deps import User, require
@@ -50,12 +50,14 @@ def _audio_ok(data: bytes) -> bool:
             or (data[:4] == b"RIFF" and data[8:12] == b"WAVE") or data[4:8] == b"ftyp")
 
 
-def transcribe(data: bytes) -> str:
+def transcribe(data: bytes, hint: str = "") -> str:
+    """hint: product names, so Whisper writes them the way the product list does."""
     url = os.environ.get("SPEECH_URL")
     if not url:
         raise HTTPException(503, "Voice is not set up on this server")
     try:
-        r = httpx.post(f"{url.rstrip('/')}/transcribe", content=data, timeout=300)
+        r = httpx.post(f"{url.rstrip('/')}/transcribe", content=data, timeout=300,
+                       headers={"X-Prompt": hint.encode("utf-8").hex()} if hint else {})
     except httpx.HTTPError as e:
         raise HTTPException(503, f"Speech service not reachable: {e}") from e
     if r.status_code != 200:
@@ -140,11 +142,50 @@ def enabled(user: User = Depends(require("submitter", *STAFF))):
         ai = _ai_on(cur)
         cur.execute("SELECT count(*) AS n FROM layouts")
         saved = layouts.enabled() and cur.fetchone()["n"] > 0
-        return {"enabled": ai or saved, "ai": ai, "layouts": saved, "voice": ai and bool(os.environ.get("SPEECH_URL"))}
+        rules = _rules_on(cur)
+        return {"enabled": ai or saved or rules, "ai": ai, "layouts": saved, "rules": rules,
+                "voice": (ai or rules) and bool(os.environ.get("SPEECH_URL"))}
 
 
 def _ai_on(cur) -> bool:
     return server_enabled() and tenant_mode(cur) == "content"
+
+
+def _rules_on(cur) -> bool:
+    """The order memo can be read without AI when the company has it and a product list."""
+    cur.execute("SELECT EXISTS (SELECT 1 FROM report_types WHERE code = %s) AND EXISTS (SELECT 1 FROM skus WHERE active)"
+                " AS ok", (rules_reader.REPORT_TYPE,))
+    return cur.fetchone()["ok"]
+
+
+def _product_hint(cur) -> str:
+    cur.execute("SELECT name FROM skus WHERE active ORDER BY code LIMIT 60")
+    return ", ".join(r["name"] for r in cur.fetchall())[:800]  # Whisper's prompt is short (224 tokens)
+
+
+def _read_by_rules(cur, user: User, b: dict, text: str, recording: bytes, heard: str, ai: bool) -> dict | None:
+    """The draft read without AI, or None when the AI should read instead (something not understood and AI allowed)."""
+    cur.execute("SELECT code, name, fields, key_fields, rules FROM report_types WHERE code = %s",
+                (rules_reader.REPORT_TYPE,))
+    rt = cur.fetchone()
+    cur.execute("SELECT code, name, unit_price FROM skus WHERE active")
+    result = rules_reader.read(text, cur.fetchall())
+    if ai and not rules_reader.complete(result):
+        return None
+    if not result["rows"]:
+        raise HTTPException(422, "Could not find a product and quantity in the message. Say the shop, then each"
+                                 " product with its quantity.")
+    rows = result["rows"][:MAX_ROWS]
+    _fill_line_numbers(rt, rows)
+    check = result["unclear"] + ([{"row": i + 1, "field": "qty"} for i in range(len(rows))] if recording else [])
+    photo_shas, sent_before = _evidence(cur, user, [], recording)
+    audit.record(cur, user.tenant_id, user.id, "chat.read", f"branch:{b['code']}",
+                 {"report_type": rt["code"], "rows": len(rows), "photos": photo_shas, "reader": "rules"})
+    question = ("Not understood: " + " / ".join(result["unplaced"])) if result["unplaced"] else ""
+    return {"report_type": rt["code"], "report_name": rt["name"], "business_date": str(b["today"]),
+            "fields": rt["fields"], "rows": rows, "issues": _check(rt, rows, cur), "check": check,
+            "from_photo": False, "from_voice": bool(recording), "heard": heard, "question": question,
+            "photos": photo_shas, "by_rules": True, "sent_before": str(sent_before) if sent_before else None}
 
 
 def _evidence(cur, user: User, images: list, recording: bytes) -> tuple[list[str], dt.date | None]:
@@ -241,25 +282,36 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
         raise HTTPException(422, "Unsupported recording format")
     if not text and not images and not recording:
         raise HTTPException(422, "Write a message or add a photo")
-    branch = _branch(user, branch_id)
+    return draft_from(user, _branch(user, branch_id), text, images, recording)
+
+
+def draft_from(user: User, branch: str, text: str, images: list, recording: bytes) -> dict:
+    """The draft for a message, photos and/or a recording. Shared by the portal and WhatsApp."""
     if images and not text and not recording and layouts.enabled():
         draft = _read_by_layout(user, branch, images)
         if draft:
             return draft
     heard = ""
+    with tx(user.tenant_id, user.id) as cur:
+        ai, rules = _ai_on(cur), not images and _rules_on(cur)
+        if not ai and not rules:
+            require_ai(cur, "content")  # explains why nothing can read it; before a minute of speech CPU
+        hint = _product_hint(cur) if recording else ""
     if recording:
-        with tx(user.tenant_id, user.id) as cur:
-            require_ai(cur, "content")  # don't spend a minute of CPU on a recording the reader may not use
-        heard = transcribe(recording)  # outside any transaction: it can take a while
+        heard = transcribe(recording, hint)  # outside any transaction: it can take a while
         text = f"{text}\n{heard}".strip()
     with tx(user.tenant_id, user.id) as cur:
-        require_ai(cur, "content")
         # shortcut: "today" is Bangladesh time; read report_types.timezone if a company ever runs elsewhere
         cur.execute("SELECT code, name, (now() AT TIME ZONE 'Asia/Dhaka')::date AS today FROM branches WHERE id = %s",
                     (branch,))
         b = cur.fetchone()
         if not b:
             raise HTTPException(422, "Unknown branch")
+        if rules:
+            draft = _read_by_rules(cur, user, b, text, recording, heard, ai)
+            if draft:
+                return draft
+        require_ai(cur, "content")
         types = _report_types(cur)
         if not types:
             raise HTTPException(422, "No report types are set up yet")
@@ -369,7 +421,11 @@ class SubmitIn(BaseModel):
 def submit(body: SubmitIn, user: User = Depends(require("submitter", *STAFF))):
     if any(not SHA.match(p) for p in body.photos):
         raise HTTPException(422, "Bad photo reference")
-    branch = _branch(user, body.branch_id)
+    return submit_draft(user, _branch(user, body.branch_id), body)
+
+
+def submit_draft(user: User, branch: str, body: SubmitIn) -> dict:
+    """The confirmed draft becomes a normal submission. Shared by the portal and WhatsApp."""
     with tx(user.tenant_id, user.id) as cur:
         cur.execute("SELECT fields, key_fields FROM report_types WHERE code = %s", (body.report_type,))
         rt = cur.fetchone()

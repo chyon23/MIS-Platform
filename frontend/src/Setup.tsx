@@ -7,7 +7,7 @@ type Msg = { kind: string; text: string } | null;
 interface BranchRow extends Branch { intake_token?: string; intake_address?: string }
 interface UserRow {
   id: string; email: string; role: Role; branch_id: string | null; branch_code: string | null;
-  is_active: boolean; mfa: boolean; branch_scope: string[] | null; scope_codes: string[] | null;
+  is_active: boolean; mfa: boolean; branch_scope: string[] | null; scope_codes: string[] | null; whatsapp: string | null;
 }
 interface Rule { type: "product" | "sum" | "lte" | "group_total" | "not_seen_before"; fields: string[]; equals: string; severity: "block" | "warn" }
 const ruleText = (r: Rule) => (r.type === "lte" ? `${r.fields[0]} ≤ ${r.equals}`
@@ -170,7 +170,13 @@ function Users({ me }: { me: Me }) {
                               onChange={(e) => run(`/users/${u.id}`, "PATCH", { branch_id: e.target.value }, t.saved)}>
                         {branches.map((b) => <option key={b.id} value={b.id}>{b.code}</option>)}
                       </select>
-                    ) : u.role === "viewer" ? <ScopeEditor key={(u.branch_scope ?? []).join()} u={u} branches={branches} run={run} />
+                    ) : null}
+                    {u.role === "submitter" && (
+                      <input className="phone" aria-label={t.whatsappNo} placeholder={t.whatsappNo} defaultValue={u.whatsapp ?? ""}
+                             key={u.whatsapp ?? ""} onBlur={(e) => e.target.value.trim() !== (u.whatsapp ?? "")
+                               && run(`/users/${u.id}`, "PATCH", { whatsapp: e.target.value.trim() }, t.saved)} />
+                    )}
+                    {u.role === "submitter" ? null : u.role === "viewer" ? <ScopeEditor key={(u.branch_scope ?? []).join()} u={u} branches={branches} run={run} />
                       : <span className="muted">—</span>}
                   </td>
                   <td>{u.mfa ? <span className="badge on_time">{t.on}</span> : <span className="badge pending">{t.off}</span>}</td>

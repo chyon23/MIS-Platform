@@ -8,8 +8,8 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import (ai_api, audit, business_models, chat, connector, dues, feed, kpi_api, layouts, mapping, masters, onboarding, portal, ranking,
-               recon_api, report_runs, tenant_data)
+from . import (ai_api, audit, business_models, chat, connector, dues, feed, insights, kpi_api, layouts, mapping, masters, onboarding, portal, ranking,
+               recon_api, report_runs, tenant_data, whatsapp, whatsapp_in)
 from .db import DatabaseBusy, tx
 from .deps import EMAIL, Role, User, current_user, require
 from .files import FileGone, ScannerUnavailable
@@ -66,6 +66,8 @@ app.include_router(tenant_data.router)
 app.include_router(chat.router)
 app.include_router(layouts.router)
 app.include_router(dues.router)
+app.include_router(insights.router)
+app.include_router(whatsapp_in.router)
 
 # ---------- auth ----------
 
@@ -224,7 +226,7 @@ def list_users(user: User = Depends(require("admin"))):
         cur.execute("SELECT u.id, u.email, u.role, u.branch_id, b.code AS branch_code, u.is_active, u.branch_scope,"
                     " (SELECT array_agg(x.code ORDER BY x.code) FROM branches x WHERE x.id = ANY(u.branch_scope))"
                     " AS scope_codes,"
-                    " u.totp_secret IS NOT NULL AS mfa, u.created_at FROM users u"
+                    " u.totp_secret IS NOT NULL AS mfa, u.whatsapp, u.created_at FROM users u"
                     " LEFT JOIN branches b ON b.id = u.branch_id ORDER BY u.is_active DESC, u.role, u.email")
         return cur.fetchall()
 
@@ -236,6 +238,7 @@ class UserPatch(BaseModel):
     is_active: bool | None = None
     reset_mfa: bool = False
     new_password: str | None = Field(None, min_length=10)
+    whatsapp: str | None = Field(None, max_length=20)  # "" or null removes it
 
 
 @app.patch("/users/{user_id}")
@@ -273,6 +276,15 @@ def update_user(user_id: str, body: UserPatch, user: User = Depends(require("adm
         if body.reset_mfa:  # lost phone: the user sets up two-step sign-in again at next login
             cur.execute("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_last_step = 0 WHERE id = %s",
                         (user_id,))
+        if "whatsapp" in body.model_fields_set:
+            number = (body.whatsapp or "").replace(" ", "").replace("-", "") or None
+            if number and not whatsapp.PHONE.match(number):
+                raise HTTPException(422, "WhatsApp number must look like +8801712345678")
+            if number:
+                cur.execute("SELECT 1 FROM whatsapp_lookup(%s) WHERE user_id <> %s", (number, user_id))
+                if cur.fetchone() or role != "submitter":
+                    raise HTTPException(409, "This number is already used, or the user is not a branch user")
+            cur.execute("UPDATE users SET whatsapp = %s WHERE id = %s", (number, user_id))
         if body.new_password:
             cur.execute("UPDATE users SET password_hash = %s, must_change_password = true WHERE id = %s",
                         (hash_password(body.new_password), user_id))

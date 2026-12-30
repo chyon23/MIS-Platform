@@ -1,11 +1,13 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, FieldSpec, Issue, Processing } from "./api";
 import { issueText, serverText, useT } from "./i18n";
+import { dropInput, isNetworkError, listInputs, outbox, Queued, saveInput, setOutbox } from "./offline";
 
 interface Draft {
   report_type: string | null; report_name?: string; business_date?: string; fields?: FieldSpec[];
   rows?: Record<string, string>[]; issues?: Issue[]; check?: { row: number; field: string }[];
   from_photo?: boolean; from_voice?: boolean; heard?: string; question: string; photos: string[]; sent_before?: string | null; layout?: string;
+  by_rules?: boolean; repeat_of?: { memo_no: string; date: string };
 }
 
 /** Report by message or photo: the AI fills the report, the sender checks every value, nothing is saved before Send. */
@@ -21,11 +23,33 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ kind: "ok" | "late" | "error"; text: string; issues?: Issue[] } | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
+  const [parties, setParties] = useState<string[]>([]);
+  const [party, setParty] = useState("");
+  const [waiting, setWaiting] = useState<Queued[]>([]);       // inputs saved on the phone while offline
+  const [opened, setOpened] = useState<Queued | null>(null);   // the saved input now in the form
+  const [unsent, setUnsent] = useState(outbox().length);      // confirmed reports waiting for the network
 
+  const refreshWaiting = () => listInputs().then(setWaiting).catch(() => {});
+  async function flushOutbox() {
+    const items = outbox();
+    const left = [];
+    for (const body of items) {
+      try { await api("/chat/submit", { method: "POST", body: JSON.stringify(body) }); }
+      catch (err) { if (isNetworkError(err)) left.push(body); }  // a refusal by the server is not retried forever
+    }
+    setOutbox(left); setUnsent(left.length);
+    if (left.length < items.length) onSent();
+  }
   useEffect(() => {
     api<{ enabled: boolean; voice: boolean }>("/chat/enabled")
       .then((r) => { setEnabled(r.enabled); setVoice(r.voice && !!navigator.mediaDevices?.getUserMedia); }).catch(() => {});
-  }, []);
+    api<{ party: string }[]>(`/insights/parties${branchId ? `?branch_id=${branchId}` : ""}`)
+      .then((r) => setParties(r.map((p) => p.party))).catch(() => setParties([]));
+    refreshWaiting();
+    flushOutbox();
+    window.addEventListener("online", flushOutbox);
+    return () => window.removeEventListener("online", flushOutbox);
+  }, [branchId]);
   useEffect(() => {
     if (!recorder) return;
     const id = setInterval(() => setElapsed((s) => s + 1), 1000);
@@ -60,13 +84,35 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
     const form = new FormData();
     form.append("text", text);
     if (branchId) form.append("branch_id", branchId);
-    for (const f of Array.from(photoInput.current?.files ?? [])) form.append("photos", f);
+    const photos = [...Array.from(photoInput.current?.files ?? []), ...(opened?.photos ?? [])];
+    photos.forEach((f, i) => form.append("photos", f, `photo${i}.${f.type.split("/")[1] ?? "jpg"}`));
     if (recording) form.append("audio", recording.blob, recording.blob.type.includes("ogg") ? "voice.ogg" : recording.blob.type.includes("mp4") ? "voice.m4a" : "voice.webm");
     setBusy(true); setMsg(null); setDraft(null);
     try {
       const d = await api<Draft>("/chat/read", { method: "POST", body: form });
       if (!d.report_type) setMsg({ kind: "late", text: d.question });
       else setDraft(d);
+      if (opened?.id) { await dropInput(opened.id); setOpened(null); refreshWaiting(); }
+    } catch (err) {
+      if (isNetworkError(err) && !opened) {  // no network: keep it on the phone instead of losing it
+        await saveInput({ at: new Date().toISOString(), text, branchId, photos, audio: recording?.blob ?? null });
+        setText(""); setRecording(null);
+        if (photoInput.current) photoInput.current.value = "";
+        setMsg({ kind: "late", text: t.offSaved }); refreshWaiting();
+      } else setMsg({ kind: "error", text: serverText(t, err instanceof Error ? err.message : String(err)) });
+    } finally { setBusy(false); }
+  }
+
+  function openWaiting(q: Queued) {
+    setOpened(q); setText(q.text); setDraft(null); setMsg(null);
+    setRecording(q.audio ? { blob: q.audio, seconds: 0 } : null);
+  }
+
+  async function lastOrder() {
+    setBusy(true); setMsg(null); setDraft(null);
+    try {
+      const q = new URLSearchParams({ party, ...(branchId ? { branch_id: branchId } : {}) });
+      setDraft(await api<Draft>(`/insights/last-order?${q}`));
     } catch (err) {
       setMsg({ kind: "error", text: serverText(t, err instanceof Error ? err.message : String(err)) });
     } finally { setBusy(false); }
@@ -75,11 +121,11 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
   async function send() {
     if (!draft?.report_type) return;
     setBusy(true); setMsg(null);
+    const body = { branch_id: branchId, report_type: draft.report_type, business_date: draft.business_date,
+                   rows: draft.rows, photos: draft.photos, message: text };
     try {
       const r = await api<{ late: boolean; processing: Processing; issues: Issue[] }>("/chat/submit", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ branch_id: branchId, report_type: draft.report_type, business_date: draft.business_date,
-                               rows: draft.rows, photos: draft.photos, message: text }),
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
       if (r.processing === "rejected")
         setMsg({ kind: "error", text: t.resRejected, issues: r.issues.filter((i) => i.severity !== "info") });
@@ -92,7 +138,12 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
       }
       onSent();
     } catch (err) {
-      setMsg({ kind: "error", text: serverText(t, err instanceof Error ? err.message : String(err)) });
+      if (isNetworkError(err)) {  // confirmed already: it goes by itself when the network is back
+        setOutbox([...outbox(), body]); setUnsent(outbox().length);
+        setDraft(null); setText(""); setRecording(null);
+        if (photoInput.current) photoInput.current.value = "";
+        setMsg({ kind: "late", text: t.offQueued });
+      } else setMsg({ kind: "error", text: serverText(t, err instanceof Error ? err.message : String(err)) });
     } finally { setBusy(false); }
   }
 
@@ -109,6 +160,26 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
     <section className="card">
       <h2>{t.chatTitle}</h2>
       <p className="muted">{t.chatHelp}</p>
+      {unsent > 0 && <p className="msg late" role="status">{t.offOutbox(unsent)}</p>}
+      {waiting.length > 0 && (
+        <div className="msg late" role="status">
+          {t.offWaiting(waiting.length)}{" "}
+          {waiting.map((q) => (
+            <button key={q.id} type="button" className="link" disabled={busy} onClick={() => openWaiting(q)}>
+              {new Date(q.at).toLocaleTimeString()}{q.text ? ` · ${q.text.slice(0, 24)}` : ""}</button>
+          ))}
+        </div>
+      )}
+      {opened && <p className="muted">{t.offOpened(opened.photos.length)}</p>}
+      {parties.length > 0 && (
+        <div className="row">
+          <label>{t.lastOrder}
+            <input list="mis-parties" value={party} placeholder={t.lastOrderPick} onChange={(e) => setParty(e.target.value)} />
+          </label>
+          <datalist id="mis-parties">{parties.map((p) => <option key={p} value={p} />)}</datalist>
+          <button type="button" className="secondary" disabled={busy || !party.trim()} onClick={lastOrder}>{t.lastOrderLoad}</button>
+        </div>
+      )}
       <form onSubmit={read} className="stack">
         <label>
           {t.chatMessage}
@@ -143,6 +214,8 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
           {draft.sent_before && <p className="msg error" role="alert">{t.chatSentBefore.replace("{date}", draft.sent_before)}</p>}
           {draft.heard && <p className="muted">{t.chatHeard}: “{draft.heard}”</p>}
           {draft.layout && <p className="muted">{t.chatByLayout(draft.layout)}</p>}
+          {draft.by_rules && <p className="muted">{t.chatByRules}</p>}
+          {draft.repeat_of && <p className="muted">{t.lastOrderOf(draft.repeat_of.memo_no, draft.repeat_of.date)}</p>}
           {draft.question && <p className="msg late" role="status">{draft.question}</p>}
           <p className="muted">{draft.from_photo ? t.chatCheckPhoto : draft.from_voice ? t.chatCheckVoice : t.chatCheckText}</p>
           <p className={toLook ? "msg late" : "msg ok"} role="status">

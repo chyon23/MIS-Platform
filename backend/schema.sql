@@ -616,3 +616,29 @@ CREATE POLICY tenant_isolation ON holidays
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 GRANT SELECT, INSERT, DELETE ON holidays TO mis_app;
+
+-- WhatsApp reports: a branch user's own WhatsApp number (E.164). One user per number across all companies, so an
+-- incoming message finds exactly one sender. Only active submitters report this way (staff sign in with two-step).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp text UNIQUE;
+CREATE OR REPLACE FUNCTION whatsapp_lookup(p_phone text)
+RETURNS TABLE (tenant_id uuid, user_id uuid, email text, branch_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT tenant_id, id, email, branch_id FROM users
+     WHERE whatsapp = p_phone AND is_active AND role = 'submitter' AND branch_id IS NOT NULL
+$$;
+REVOKE ALL ON FUNCTION whatsapp_lookup(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION whatsapp_lookup(text) TO mis_app;
+-- The draft a sender has been shown on WhatsApp and not yet confirmed ("হ্যাঁ") or dropped ("না"): one per user.
+CREATE TABLE IF NOT EXISTS whatsapp_drafts (
+    user_id    uuid PRIMARY KEY REFERENCES users(id),
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    draft      jsonb NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE whatsapp_drafts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE whatsapp_drafts FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON whatsapp_drafts;
+CREATE POLICY tenant_isolation ON whatsapp_drafts
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+GRANT SELECT, INSERT, UPDATE, DELETE ON whatsapp_drafts TO mis_app;

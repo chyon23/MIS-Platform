@@ -37,9 +37,14 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < length <= MAX_AUDIO:
             return self._reply(413, {"error": "audio too large or empty"})
         audio = io.BytesIO(self.rfile.read(length))
+        try:  # product names from the API (hex: headers are ASCII), so names are written the way the list has them
+            prompt = bytes.fromhex(self.headers.get("X-Prompt", ""))[:2000].decode("utf-8", "ignore") or None
+        except ValueError:
+            prompt = None
         try:
             with one_at_a_time:
-                segments, info = model.transcribe(audio, language=LANGUAGE, beam_size=5, vad_filter=True)
+                segments, info = model.transcribe(audio, language=LANGUAGE, beam_size=5, vad_filter=True,
+                                                  initial_prompt=prompt)
                 if info.duration > MAX_SECONDS:
                     return self._reply(413, {"error": f"audio longer than {MAX_SECONDS} seconds"})
                 text = " ".join(s.text.strip() for s in segments).strip()
