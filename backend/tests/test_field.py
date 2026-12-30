@@ -35,12 +35,12 @@ class Speech(BaseHTTPRequestHandler):
 
 
 def setUpModule():
-    global STORAGE, STUB
+    global STORAGE, STUB, OWNER
     STUB = ThreadingHTTPServer(("127.0.0.1", 0), Speech)
     threading.Thread(target=STUB.serve_forever, daemon=True).start()
     STORAGE = tempfile.TemporaryDirectory()
     os.environ["STORAGE_DIR"] = STORAGE.name
-    owner = fresh_db()
+    owner = OWNER = fresh_db()
     from app import bootstrap
     bootstrap.create_tenant(owner, "Field Co", "admin@field.test", "password-fd-123")
 
@@ -63,6 +63,11 @@ class RulesReader(unittest.TestCase):
         self.assertEqual(read("করিম ট্রেডার্স, Coke 250ml আড়াইশো", SKUS)["rows"][0]["qty"], "250")
         self.assertEqual(read("করিম ট্রেডার্স, Coke 250ml দুই হাজার পাঁচশো", SKUS)["rows"][0]["qty"], "2500")
         self.assertEqual(read("করিম ট্রেডার্স, Coke 250ml সাড়ে তিন", SKUS)["rows"][0]["qty"], "3.5")
+        for said, qty in (("সাড়ে পাঁচশো", "550"), ("সাড়ে তিন হাজার", "3500"), ("দুই হাজার সাড়ে পাঁচশো", "2550"),
+                          ("দেড় হাজার", "1500"), ("সাড়ে ৩", "3.5")):
+            self.assertEqual(read(f"করিম ট্রেডার্স, Coke 250ml {said}", SKUS)["rows"][0]["qty"], qty, said)
+        two = read("করিম ট্রেডার্স, Sprite 250ml সাড়ে পাঁচশো ১২০ টাকা দরে", SKUS)["rows"][0]
+        self.assertEqual((two["qty"], two["rate"]), ("550", "120"))
         soap = read("রহিম স্টোর, Bath soap 100 g দুই কেস, Mango juice 250 ml আড়াইশো", [
             {"code": "S100", "name": "Bath soap 100 g", "unit_price": 45}, {"code": "J700", "name": "Mango juice 250 ml", "unit_price": 25}])
         self.assertEqual([(x["sku"], x["qty"]) for x in soap["rows"]], [("S100", "2"), ("J700", "250")])  # not 100 / 250 from the name
@@ -185,6 +190,20 @@ class Field(unittest.TestCase):
             self.assertIn("হ্যাঁ", sent[-1][1])
             post(msg("8801712000111", type="text", text={"body": "হ্যাঁ"}))
             self.assertIn("Received", sent[-1][1])
+            # a key-less report (collections): "বদলাও" replaces today's earlier rows instead of adding to them
+            fake = lambda amount: (lambda *a: {"report_type": "collections", "report_name": "Daily collections",
+                                               "business_date": str(TODAY), "rows": [{"party": "Janata", "amount": amount}],
+                                               "issues": [], "photos": [], "question": ""})
+            with mock.patch("app.whatsapp_in.draft_from", fake("50000")):
+                post(msg("8801712000111", type="text", text={"body": "Janata 50000"}))
+            post(msg("8801712000111", type="text", text={"body": "হ্যাঁ"}))
+            with mock.patch("app.whatsapp_in.draft_from", fake("52000")):
+                post(msg("8801712000111", type="text", text={"body": "Janata 52000"}))
+            self.assertIn("আগে জমা", sent[-1][1])
+            self.assertIn("বদলাও", sent[-1][1])
+            post(msg("8801712000111", type="text", text={"body": "বদলাও"}))
+            self.assertIn("Received", sent[-1][1])
+            self.assertEqual(self._collections(), [52000])
         with mock.patch.dict(os.environ, {"WHATSAPP_APP_SECRET": ""}):
             self.assertEqual(post(msg("8801712000111", type="text", text={"body": "x"})).status_code, 503)
         d = self.c.get("/insights/last-order", headers=self.sub, params={"party": "সবুজ স্টোর"}).json()
@@ -217,6 +236,13 @@ class Field(unittest.TestCase):
         offers = {x["party"]: [o["sku"] for o in x["offer"]] for x in page["cross_sell"]}
         self.assertEqual(offers.get("Old Shop"), ["CK250"])  # the branch buys Coke widely, Old Shop never did
         self.assertNotIn("Karim Traders", offers)              # already buys both
+
+    def _collections(self):
+        import psycopg2
+        subs = self.c.get("/submissions", headers=self.h, params={"report_type": "collections", "business_date": str(TODAY)}).json()
+        with psycopg2.connect(OWNER) as conn, conn.cursor() as cur:
+            cur.execute("SELECT (data->>'amount')::numeric FROM submission_rows WHERE submission_id = %s", (subs[0]["id"],))
+            return [float(r[0]) for r in cur.fetchall()]
 
 
 if __name__ == "__main__":

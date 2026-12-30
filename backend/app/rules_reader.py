@@ -31,12 +31,20 @@ MATCH_CUTOFF = 0.75
 
 
 def _number(tokens: list[str]) -> Decimal | None:
-    """One number from a run of tokens: digits, or words like 'দুই হাজার পাঁচশো' / 'সাড়ে তিন'."""
+    """One number from a run of tokens: digits, or words like 'দুই হাজার পাঁচশো' / 'সাড়ে তিন'.
+    'সাড়ে' adds a half to the number right after it, before শো/হাজার: সাড়ে পাঁচশো = 550, সাড়ে তিন হাজার = 3500."""
     total, current, half, seen = Decimal(0), Decimal(0), False, False
+
+    def unit(v) -> Decimal:
+        nonlocal half
+        v = Decimal(str(v)) + (Decimal("0.5") if half else 0)
+        half = False
+        return v
+
     for tok in tokens:
         tok = SUFFIX.sub("", tok)
         if re.fullmatch(r"\d+(?:\.\d+)?", tok.replace(",", "")):
-            current += Decimal(tok.replace(",", "")); seen = True
+            current += unit(tok.replace(",", "")); seen = True
         elif tok in HALF_MORE:
             half = seen = True
         elif tok in THOUSAND:
@@ -44,32 +52,39 @@ def _number(tokens: list[str]) -> Decimal | None:
         elif tok in HUNDRED:
             current = (current or 1) * 100; seen = True
         elif tok in WORDS:
-            current += Decimal(str(WORDS[tok])); seen = True
+            current += unit(WORDS[tok]); seen = True
         elif tok.endswith(HUNDRED) and (head := next((tok[:-len(h)] for h in HUNDRED if tok.endswith(h)), "")) in WORDS:
-            current += Decimal(str(WORDS[head])) * 100; seen = True  # "পাঁচশো", "আড়াইশো"
+            current += unit(WORDS[head]) * 100; seen = True  # "পাঁচশো", "আড়াইশো", and "সাড়ে পাঁচশো" = 550
         else:
             return None
-    if not seen:
+    if not seen or half:  # a lone "সাড়ে" with no number after it is not a number
         return None
-    value = total + current
-    return value + Decimal("0.5") if half else value
+    return total + current
 
 
 def _numbers(words: list[str]) -> tuple[list[Decimal], list[str]]:
     """Numbers in order of appearance, and the words that are not numbers."""
     nums, rest, run = [], [], []
-    for w in words + [""]:
-        if run and re.fullmatch(r"[\d,.]+", w):
-            nums.append(_number(run)); run = []  # "২ ১২০" is a quantity and a rate, not 122
-        if w and _number(run + [w]) is not None:
+
+    def flush():
+        n = _number(run)
+        (rest.extend(run) if n is None else nums.append(n))  # a lone "সাড়ে" stays a word
+        run.clear()
+
+    for w in words:
+        if run and re.fullmatch(r"[\d,.]+", w) and run[-1] not in HALF_MORE:
+            flush()  # "২ ১২০" is a quantity and a rate, not 122
+        if w in HALF_MORE or _number(run + [w]) is not None:
             run.append(w)
             continue
         if run:
-            nums.append(_number(run)); run = []
-        if w and _number([w]) is not None:
-            run = [w]
-        elif w:
+            flush()
+        if _number([w]) is not None:
+            run.append(w)
+        else:
             rest.append(w)
+    if run:
+        flush()
     return nums, rest
 
 

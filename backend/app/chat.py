@@ -42,6 +42,7 @@ SKU_HINTS = 300  # product list sent so the AI can turn "Radhuni holud 200g" int
 PHOTO_KINDS = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
 SHA = re.compile(r"^[0-9a-f]{64}$")
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+MAX_DAY_ROWS = 1000  # a key-less day's draft carries the day's earlier rows too
 
 
 def _audio_ok(data: bytes) -> bool:
@@ -282,7 +283,8 @@ def read(text: str = Form(""), branch_id: str | None = Form(None), photos: list[
         raise HTTPException(422, "Unsupported recording format")
     if not text and not images and not recording:
         raise HTTPException(422, "Write a message or add a photo")
-    return draft_from(user, _branch(user, branch_id), text, images, recording)
+    branch = _branch(user, branch_id)
+    return attach_day(user, branch, draft_from(user, branch, text, images, recording))
 
 
 def draft_from(user: User, branch: str, text: str, images: list, recording: bytes) -> dict:
@@ -391,30 +393,60 @@ def _key(value) -> str:
         return text.casefold()
 
 
-def _earlier_rows(cur, branch, report_type: str, day: dt.date, key_fields: list, names: list, new: list) -> list[dict]:
-    """The latest file of the day decides the day, so a second DSR's message must not wipe the first one's rows.
-    Returns that day's accepted rows that the new message does not replace: same key (e.g. the same DSR, or the
-    same memo and line) is replaced; without key fields every earlier row is kept."""
+def _day_file(cur, branch, report_type: str, day: dt.date) -> dict | None:
+    """The accepted file that decides this branch's day (the latest), or None."""
     cur.execute("""SELECT s.id FROM submissions s JOIN report_types rt ON rt.id = s.report_type_id
                     WHERE s.branch_id = %s AND rt.code = %s AND s.business_date = %s AND s.processing = 'accepted'
                     ORDER BY s.received_at DESC LIMIT 1""", (branch, report_type, day))
-    last = cur.fetchone()
+    return cur.fetchone()
+
+
+def _day_rows(cur, last: dict | None, names: list) -> list[dict]:
     if not last:
         return []
     cur.execute("SELECT data FROM submission_rows WHERE submission_id = %s ORDER BY source_row", (last["id"],))
-    earlier = [r["data"] for r in cur.fetchall()]
-    replaced = {tuple(_key(r.get(k)) for k in key_fields) for r in new} if key_fields else set()
-    return [{n: "" if r.get(n) is None else str(r[n]) for n in names} for r in earlier
-            if not key_fields or tuple(_key(r.get(k)) for k in key_fields) not in replaced]
+    return [{n: "" if r["data"].get(n) is None else _cell(r["data"][n]) for n in names} for r in cur.fetchall()]
+
+
+def _cell(v) -> str:
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)  # stored 4.0 is shown as 4
+
+
+def _earlier_rows(cur, branch, report_type: str, day: dt.date, key_fields: list, names: list, new: list) -> list[dict]:
+    """The latest file of the day decides the day, so a second DSR's message must not wipe the first one's rows.
+    Returns that day's accepted rows that the new message does not replace (same key: e.g. the same DSR, or the
+    same memo and line). Only for report types with key fields: a key-less day is sent whole (see attach_day)."""
+    earlier = _day_rows(cur, _day_file(cur, branch, report_type, day), names)
+    replaced = {tuple(_key(r.get(k)) for k in key_fields) for r in new}
+    return [r for r in earlier if tuple(_key(r.get(k)) for k in key_fields) not in replaced]
+
+
+def attach_day(user: User, branch: str, draft: dict) -> dict:
+    """A report without key fields (collections, bank deposits, a store's closing ...) cannot tell a second message
+    from a correction. So its draft carries the day's earlier rows after the new ones: the sender sees the whole day,
+    removes or fixes a row there, and sends the day as one. `base` names the file the draft was built on; a send
+    whose base is no longer the day's latest file is refused, so a repeat or a stale outbox item never adds twice."""
+    if not draft.get("rows"):
+        return draft
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT fields, key_fields FROM report_types WHERE code = %s", (draft["report_type"],))
+        rt = cur.fetchone()
+        if not rt or rt["key_fields"]:
+            return draft
+        last = _day_file(cur, branch, draft["report_type"], dt.date.fromisoformat(draft["business_date"]))
+        earlier = _day_rows(cur, last, [f["name"] for f in rt["fields"]])
+    return {**draft, "earlier_from": len(draft["rows"]), "rows": draft["rows"] + earlier,
+            "base": str(last["id"]) if last else ""}
 
 
 class SubmitIn(BaseModel):
     branch_id: str | None = None
     report_type: str = Field(min_length=1, max_length=60)
     business_date: dt.date
-    rows: list[dict[str, str | None]] = Field(min_length=1, max_length=MAX_ROWS)
+    rows: list[dict[str, str | None]] = Field(min_length=1, max_length=MAX_DAY_ROWS)
     photos: list[str] = Field(default_factory=list, max_length=MAX_PHOTOS)
     message: str = Field("", max_length=MAX_TEXT)
+    base: str | None = Field(None, max_length=40)  # key-less reports: the day file the draft was built on
 
 
 @router.post("/submit", status_code=201)
@@ -427,6 +459,10 @@ def submit(body: SubmitIn, user: User = Depends(require("submitter", *STAFF))):
 def submit_draft(user: User, branch: str, body: SubmitIn) -> dict:
     """The confirmed draft becomes a normal submission. Shared by the portal and WhatsApp."""
     with tx(user.tenant_id, user.id) as cur:
+        # one confirm at a time per branch, report and day: two DSRs confirming together must not each build the
+        # day from the same earlier file (the second would drop the first one's rows)
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"chat:{user.tenant_id}:{branch}:{body.report_type}:{body.business_date}",))
         cur.execute("SELECT fields, key_fields FROM report_types WHERE code = %s", (body.report_type,))
         rt = cur.fetchone()
         if not rt or not rt["fields"]:
@@ -434,7 +470,14 @@ def submit_draft(user: User, branch: str, body: SubmitIn) -> dict:
         names = [f["name"] for f in rt["fields"]]
         rows = [{n: (r.get(n) or "").strip() for n in names} for r in body.rows]
         _fill_line_numbers(rt, rows)
-        kept = _earlier_rows(cur, branch, body.report_type, body.business_date, rt["key_fields"], names, rows)
+        if rt["key_fields"]:
+            kept = _earlier_rows(cur, branch, body.report_type, body.business_date, rt["key_fields"], names, rows)
+        else:  # the draft already holds the whole day; refuse it if the day changed since it was read
+            last = _day_file(cur, branch, body.report_type, body.business_date)
+            if (str(last["id"]) if last else "") != (body.base or ""):
+                raise HTTPException(409, "This day's report changed after you read it (sent again, or by someone"
+                                         " else). Read your message again to see the whole day, then send.")
+            kept = []
         rows += kept  # the sender's rows first, so the checks' row numbers still match what they typed
         buf = io.StringIO()
         w = csv.writer(buf)

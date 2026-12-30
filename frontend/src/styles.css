@@ -330,3 +330,7 @@ td.agent-health { white-space: normal; min-width: 11rem; max-width: 16rem; overf
 .layout-item { padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
 .layout-marks { font-size: 0.85rem; }
 td.check { background: var(--late-bg); }
+
+/* a key-less day's rows already sent earlier: below a line, muted, still editable */
+.chat-draft tr.earlier td { background: var(--surface-2, #f4f4f2); }
+.chat-draft tr.earlier:not(.earlier + .earlier) td { border-top: 2px solid var(--ink); }

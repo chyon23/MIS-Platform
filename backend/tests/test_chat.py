@@ -231,8 +231,56 @@ class ChatReport(unittest.TestCase):
         self.assertEqual(r["rows"], 2)
         self.assertEqual(sorted((x["data"]["dsr"], x["data"]["amount"]) for x in stored("dsr_sales")),
                          [("Kamal", 51000), ("rasel", 86000)])
-        send("collections", [{"party": "Janata", "amount": "5000"}])                # no key fields: rows add up
-        self.assertEqual(send("collections", [{"party": "Janata", "amount": "2000"}])["rows"], 2)
+
+    def test_keyless_day_is_sent_whole(self):
+        """Collections have no key: a resend or a correction must never add the same money twice."""
+        day = "2026-12-04"
+        total = lambda: sum(float(r["data"]["amount"]) for r in self._stored("collections", day))
+        read = lambda amount: (self.fake.answer({"report_type": "collections", "business_date": day, "question": "",
+                                                 "rows": [cells(party="Janata", amount=amount)]}), self.read("Janata")
+                               .json())[1]
+        send = lambda d, rows: self.c.post("/chat/submit", headers=self.sub, json={
+            "report_type": "collections", "business_date": day, "rows": rows, "base": d["base"]})
+        first = read(50000)
+        self.assertEqual((first["earlier_from"], first["base"]), (1, ""))
+        self.assertEqual(send(first, first["rows"]).status_code, 201)
+        self.assertEqual(send(first, first["rows"]).status_code, 409)      # the same send again (double tap, outbox)
+        self.assertEqual(total(), 50000)
+        fix = read(52000)                                                   # "it was 52k, not 50k"
+        self.assertEqual([r["amount"] for r in fix["rows"]], ["52000", "50000"])  # the whole day, new rows first
+        self.assertEqual(send(fix, fix["rows"][:fix["earlier_from"]]).status_code, 201)  # the sender dropped the old row
+        self.assertEqual(total(), 52000)
+        more = read(3000)                                                   # a second collection the same evening
+        self.assertEqual(send(more, more["rows"]).status_code, 201)
+        self.assertEqual(total(), 55000)
+        self.assertEqual(send(fix, fix["rows"][:1]).status_code, 409)      # a stale draft cannot undo that
+
+    def test_two_confirms_at_once_keep_both(self):
+        import threading
+        from fastapi.testclient import TestClient
+        from app.main import app
+        day = "2026-12-03"
+        go = threading.Barrier(4)
+        codes = []
+
+        def confirm(dsr):
+            c = TestClient(app)
+            go.wait()
+            codes.append(c.post("/chat/submit", headers=self.sub, json={
+                "report_type": "dsr_sales", "business_date": day, "rows": [{"dsr": dsr, "amount": "1000"}]}).status_code)
+        threads = [threading.Thread(target=confirm, args=(f"DSR{i}",)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(codes, [201] * 4)
+        self.assertEqual(sorted(r["data"]["dsr"] for r in self._stored("dsr_sales", day)), ["DSR0", "DSR1", "DSR2", "DSR3"])
+
+    def _stored(self, rt, day):
+        subs = self.c.get("/submissions", headers=self.h, params={"report_type": rt, "business_date": day}).json()
+        with psycopg2.connect(OWNER) as conn, conn.cursor() as cur:
+            cur.execute("SELECT data FROM submission_rows WHERE submission_id = %s", (subs[0]["id"],))
+            return [{"data": r[0]} for r in cur.fetchall()]
 
     def test_rejected_chat_rows_count_from_one(self):
         r = self.c.post("/chat/submit", headers=self.sub, json={"report_type": "dsr_sales", "business_date": "2026-12-07",

@@ -8,7 +8,7 @@ interface Draft {
   report_type: string | null; report_name?: string; business_date?: string; fields?: FieldSpec[];
   rows?: Record<string, string>[]; issues?: Issue[]; check?: { row: number; field: string }[];
   from_photo?: boolean; from_voice?: boolean; heard?: string; question: string; photos: string[]; sent_before?: string | null; layout?: string;
-  by_rules?: boolean; repeat_of?: { memo_no: string; date: string };
+  by_rules?: boolean; repeat_of?: { memo_no: string; date: string }; earlier_from?: number; base?: string;
 }
 
 /** Report by message or photo: the AI fills the report, the sender checks every value, nothing is saved before Send. */
@@ -35,11 +35,13 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
   async function flushOutbox() {
     const items = outbox();
     const left = [];
+    let refused = 0;
     for (const body of items) {
       try { await api("/chat/submit", { method: "POST", body: JSON.stringify(body) }); }
-      catch (err) { if (isNetworkError(err)) left.push(body); }  // a refusal by the server is not retried forever
+      catch (err) { if (isNetworkError(err)) left.push(body); else refused++; }  // a refusal is not retried forever
     }
     setOutbox(left); setUnsent(left.length);
+    if (refused) setMsg({ kind: "error", text: t.outboxRefused(refused) });
     if (left.length < items.length) onSent();
   }
   useEffect(() => {
@@ -130,7 +132,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
     if (!draft?.report_type) return;
     setBusy(true); setMsg(null);
     const body = { branch_id: branchId, report_type: draft.report_type, business_date: draft.business_date,
-                   rows: draft.rows, photos: draft.photos, message: text };
+                   rows: draft.rows, photos: draft.photos, message: text, base: draft.base };
     try {
       const r = await api<{ late: boolean; processing: Processing; issues: Issue[] }>("/chat/submit", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -157,7 +159,8 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
 
   const edit = (i: number, field: string, value: string) =>
     setDraft((d) => d && { ...d, rows: d.rows!.map((r, n) => (n === i ? { ...r, [field]: value } : r)) });
-  const drop = (i: number) => setDraft((d) => d && { ...d, rows: d.rows!.filter((_, n) => n !== i) });
+  const drop = (i: number) => setDraft((d) => d && { ...d, rows: d.rows!.filter((_, n) => n !== i),
+                                                     earlier_from: d.earlier_from !== undefined && i < d.earlier_from ? d.earlier_from - 1 : d.earlier_from });
   const flagged = (i: number, field: string) => !!draft?.check?.some((c) => c.row === i + 1 && c.field === field);
   // a failed check on a cell outranks a hint: red first, then yellow
   const failed = (i: number, field: string) =>
@@ -239,7 +242,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
               <thead><tr>{draft.fields!.map((f) => <th key={f.name}>{f.label ?? f.name}{f.required ? " *" : ""}</th>)}<th /></tr></thead>
               <tbody>
                 {draft.rows.map((r, i) => (
-                  <tr key={i}>
+                  <tr key={i} className={draft.earlier_from !== undefined && i >= draft.earlier_from ? "earlier" : undefined}>
                     {draft.fields!.map((f) => (
                       <td key={f.name}>
                         <input className={failed(i, f.name) ? "failed" : flagged(i, f.name) ? "check" : undefined} value={r[f.name] ?? ""}
@@ -252,6 +255,7 @@ export function ChatReport({ branchId, onSent }: { branchId: string | null; onSe
               </tbody>
             </table>
           </div>
+          {draft.earlier_from !== undefined && draft.earlier_from < draft.rows.length && <p className="muted">{t.earlierRows}</p>}
           {!!draft.issues?.length && (
             <ul className="issues">{draft.issues.filter((i) => i.severity !== "info").map((i, n) => <li key={n}>{issueText(t, i)}</li>)}</ul>
           )}
