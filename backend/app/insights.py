@@ -134,8 +134,11 @@ def last_order(party: str = Query(min_length=1, max_length=200), branch_id: str 
 def dsrs(branch_id: str | None = None, user: User = Depends(require("submitter", *READERS))):
     with tx(user.tenant_id, user.id) as cur:
         today = _today(cur)
+        scope = _scope(user, branch_id)
         names = {(r["data"].get("dsr") or "").strip() for rt in (MEMO, "dsr_sales")
-                 for r in _rows(cur, rt, today - dt.timedelta(days=60), today, _scope(user, branch_id))}
+                 for r in _rows(cur, rt, today - dt.timedelta(days=60), today, scope)}
+        cur.execute("SELECT DISTINCT dsr FROM beat_plans WHERE %s::uuid IS NULL OR branch_id = %s::uuid", (scope, scope))
+        names |= {r["dsr"] for r in cur.fetchall()}  # a new DSR can check in before their first report
         return sorted(n for n in names if n)
 
 

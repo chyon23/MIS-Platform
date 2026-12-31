@@ -48,10 +48,34 @@ KINDS = {
                    {"name": "credit_limit", "label": "Credit limit", "type": "number", "min": 0}],
         "example": ["D01", "Rahim Store", 50000],
     },
+    "beat_plans": {
+        "fields": [{"name": "branch_code", "label": "Branch code", "type": "text", "required": True},
+                   {"name": "dsr", "label": "DSR", "type": "text", "required": True},
+                   {"name": "weekday", "label": "Day", "type": "text", "required": True},
+                   {"name": "party", "label": "Party", "type": "text", "required": True}],
+        "example": ["D01", "Rasel", "Sat", "Rahim Store"],
+    },
+    "schemes": {
+        "fields": [{"name": "code", "label": "Scheme code", "type": "text", "required": True},
+                   {"name": "name", "label": "Name", "type": "text", "required": True},
+                   {"name": "sku", "label": "SKU", "type": "text", "required": True},
+                   {"name": "buy_qty", "label": "Buy qty", "type": "number", "required": True, "min": 0},
+                   {"name": "free_qty", "label": "Free qty", "type": "number", "required": True, "min": 0},
+                   {"name": "starts", "label": "From", "type": "date", "required": True},
+                   {"name": "ends", "label": "To", "type": "date", "required": True},
+                   {"name": "claim_rate", "label": "Claim per free unit", "type": "number", "min": 0}],
+        "example": ["SC-JAN", "Buy 10 get 1", "A100", 10, 1, "2027-01-01", "2027-01-31", ""],
+    },
 }
 KEYS = {"skus": ["code"], "targets": ["branch_code", "month"], "dsr_targets": ["branch_code", "dsr", "month"],
-        "parties": ["branch_code", "party"]}
-Kind = Literal["skus", "targets", "dsr_targets", "parties"]
+        "parties": ["branch_code", "party"], "beat_plans": ["branch_code", "dsr", "weekday", "party"], "schemes": ["code"]}
+Kind = Literal["skus", "targets", "dsr_targets", "parties", "beat_plans", "schemes"]
+# ISO weekday from what people write: 1-7, English or Bangla day names (Friday = 5)
+WEEKDAYS = {**{str(i): i for i in range(1, 8)},
+            **{d: i + 1 for i, names in enumerate([("mon", "monday", "সোম", "সোমবার"), ("tue", "tuesday", "মঙ্গল", "মঙ্গলবার"),
+                ("wed", "wednesday", "বুধ", "বুধবার"), ("thu", "thursday", "বৃহস্পতি", "বৃহস্পতিবার"),
+                ("fri", "friday", "শুক্র", "শুক্রবার"), ("sat", "saturday", "শনি", "শনিবার"),
+                ("sun", "sunday", "রবি", "রবিবার")]) for d in names}}
 
 
 def name_norm(text: str) -> str:
@@ -114,12 +138,28 @@ def upload(kind: Kind, file: UploadFile = File(...), user: User = Depends(requir
                 if n in seen:
                     issues.append(issue("duplicate", row, "code", r["code"], first_row=seen[n]))
                 seen.setdefault(n, row)
-        if layout_ok and kind != "skus":
+        if layout_ok and kind == "schemes":
+            cur.execute("SELECT code_norm FROM skus WHERE active")
+            known = {r["code_norm"] for r in cur.fetchall()}
+            for row, r in records:
+                if r["sku"] and code_norm(r["sku"]) not in known:
+                    issues.append(issue("unknown_code", row, "sku", r["sku"]))
+                if r["starts"] and r["ends"] and r["ends"] < r["starts"]:
+                    issues.append(issue("not_date", row, "ends", r["ends"]))
+                for f in ("buy_qty", "free_qty"):
+                    if r[f] is not None and r[f] <= 0:
+                        issues.append(issue("below_min", row, f, r[f], limit=0))
+        if layout_ok and kind not in ("skus", "schemes"):
             cur.execute("SELECT id, upper(code) AS code FROM branches")
             branches = {b["code"]: b["id"] for b in cur.fetchall()}
             for row, r in records:
                 if r["branch_code"] and code_norm(r["branch_code"]) not in branches:
                     issues.append(issue("unknown_code", row, "branch_code", r["branch_code"]))
+                if "weekday" in r:
+                    day = WEEKDAYS.get(str(r["weekday"] or "").translate(BN_DIGITS).strip().casefold())
+                    if day is None:
+                        issues.append(issue("not_weekday", row, "weekday", r["weekday"]))
+                    r["weekday"] = day
                 if "month" not in r:
                     continue
                 try:
@@ -153,6 +193,24 @@ def upload(kind: Kind, file: UploadFile = File(...), user: User = Depends(requir
                                RETURNING (xmax = 0) AS inserted""",
                             (user.tenant_id, branches[code_norm(r["branch_code"])], r["month"], " ".join(r["dsr"].split()),
                              name_norm(r["dsr"]), r["amount"]))
+            elif kind == "beat_plans":
+                cur.execute("""INSERT INTO beat_plans (tenant_id, branch_id, dsr, dsr_norm, weekday, party, party_norm)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s)
+                               ON CONFLICT (tenant_id, branch_id, dsr_norm, weekday, party_norm) DO UPDATE
+                                   SET dsr = EXCLUDED.dsr, party = EXCLUDED.party, updated_at = now()
+                               RETURNING (xmax = 0) AS inserted""",
+                            (user.tenant_id, branches[code_norm(r["branch_code"])], " ".join(r["dsr"].split()),
+                             name_norm(r["dsr"]), r["weekday"], " ".join(r["party"].split()), name_norm(r["party"])))
+            elif kind == "schemes":
+                cur.execute("""INSERT INTO schemes (tenant_id, code, name, sku, sku_norm, buy_qty, free_qty, starts, ends, claim_rate)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                               ON CONFLICT (tenant_id, code) DO UPDATE SET name = EXCLUDED.name, sku = EXCLUDED.sku,
+                                   sku_norm = EXCLUDED.sku_norm, buy_qty = EXCLUDED.buy_qty, free_qty = EXCLUDED.free_qty,
+                                   starts = EXCLUDED.starts, ends = EXCLUDED.ends, claim_rate = EXCLUDED.claim_rate,
+                                   updated_at = now()
+                               RETURNING (xmax = 0) AS inserted""",
+                            (user.tenant_id, r["code"].strip(), r["name"], r["sku"].strip(), code_norm(r["sku"]),
+                             r["buy_qty"], r["free_qty"], r["starts"], r["ends"], r.get("claim_rate")))
             elif kind == "parties":
                 cur.execute("""INSERT INTO parties (tenant_id, branch_id, name, name_norm, credit_limit)
                                VALUES (%s, %s, %s, %s, %s)
@@ -221,3 +279,18 @@ def list_dsr_targets(month: str | None = None, user: User = Depends(require(*STA
         cur.execute("SELECT b.code AS branch_code, t.dsr, t.amount FROM dsr_targets t JOIN branches b ON b.id = t.branch_id"
                     " WHERE t.month = %s ORDER BY b.code, t.dsr_norm", (first,))
         return {"month": first.isoformat()[:7], "items": cur.fetchall()}
+
+
+@router.get("/beat_plans")
+def list_beat_plans(user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT b.code AS branch_code, p.dsr, p.weekday, count(*) AS shops FROM beat_plans p"
+                    " JOIN branches b ON b.id = p.branch_id GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
+        return cur.fetchall()
+
+
+@router.get("/schemes")
+def list_schemes(user: User = Depends(require(*STAFF))):
+    with tx(user.tenant_id, user.id) as cur:
+        cur.execute("SELECT code, name, sku, buy_qty, free_qty, starts, ends, claim_rate FROM schemes ORDER BY starts DESC, code")
+        return cur.fetchall()

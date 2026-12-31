@@ -54,7 +54,39 @@ def remind() -> list[dict]:
                     audit.record(cur, tenant_id, None, "reminder.sent", target, {"to": to, "delivered": delivered})
                     sent.append({"tenant_id": str(tenant_id), "branch": b["branch_code"], "report_type": rt["code"],
                                  "to": to, "delivered": delivered})
+            sent += _remind_dsrs(cur, tenant_id)
     return sent
+
+
+def _remind_dsrs(cur, tenant_id) -> list[dict]:
+    """After the DSR sales cut-off: each branch learns which of its DSRs have not reported today (once a day)."""
+    from .field_ops import missing_dsrs
+    cur.execute("SELECT cutoff, (now() AT TIME ZONE timezone) AS local FROM report_types WHERE code = 'dsr_sales'")
+    rt = cur.fetchone()
+    if not rt or rt["local"].time() < rt["cutoff"]:
+        return []
+    day = rt["local"].date()
+    by_branch: dict[str, list[str]] = {}
+    for m in missing_dsrs(cur, day):
+        by_branch.setdefault(m["branch"], []).append(m["dsr"])
+    out = []
+    for code, dsrs in by_branch.items():
+        target = f"dsr_reminder:{code}:{day}"
+        cur.execute("SELECT 1 FROM audit_log WHERE action = 'reminder.sent' AND target = %s", (target,))
+        if cur.fetchone():
+            continue
+        cur.execute("SELECT u.email FROM users u JOIN branches b ON b.id = u.branch_id"
+                    " WHERE b.code = %s AND u.role = 'submitter' AND u.is_active", (code,))
+        to = [r["email"] for r in cur.fetchall()]
+        if not to:
+            continue
+        names = ", ".join(dsrs)
+        delivered = send_email(to, f"DSRs not reported: {day} / রিপোর্ট দেয়নি",
+                               f"These DSRs of {code} have not sent today's report ({day}): {names}.\n\n"
+                               f"{code}-এর এই DSR-রা আজকের ({day}) রিপোর্ট এখনো পাঠাননি: {names}।\n")
+        audit.record(cur, tenant_id, None, "reminder.sent", target, {"to": to, "dsrs": dsrs, "delivered": delivered})
+        out.append({"tenant_id": str(tenant_id), "branch": code, "dsrs": dsrs, "delivered": delivered})
+    return out
 
 
 def silent_agents() -> list[dict]:
@@ -230,6 +262,7 @@ def purge_files(now: dt.datetime | None = None) -> list[dict]:
                 cur.execute("UPDATE submissions SET file_purged_at = now() WHERE id = ANY(%s)", ([r["id"] for r in rows],))
             deleted = sum(delete(tenant_id, sha) for sha in {r["sha256"] for r in rows})
             evidence = _purge_evidence(cur, tenant_id, cutoff)
+            cur.execute("DELETE FROM visits WHERE at < %s", (cutoff,))  # check-in times and places are personal data
             if not rows and not evidence:
                 continue
             audit.record(cur, tenant_id, None, "retention.purged", None,

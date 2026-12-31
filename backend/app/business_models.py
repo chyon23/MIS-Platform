@@ -87,14 +87,29 @@ MODELS = {
                 ["dsr"], [_lte("orders", "visits"), _lte("orders", "lines")]),
             _rt("collections", "Daily collections", "21:00",
                 [_f("party", "Party", "text", True), _f("invoice_no", "Invoice no", "text"),
-                 _f("amount", "Amount", required=True), _f("mode", "Mode (cash/bank/bKash)", "text")]),
+                 _f("amount", "Amount", required=True), _f("mode", "Mode (cash/bank/bKash)", "text"),
+                 _f("dsr", "DSR", "text")]),
+            # What each DSR paid in (bank, bKash, Nagad, cash to the office): set against collections = cash in hand.
+            _rt("deposits", "DSR cash deposits", "21:00",
+                [_f("dsr", "DSR", "text", True), _f("amount", "Amount", required=True),
+                 _f("mode", "Mode (bank/bKash/Nagad/office)", "text"), _f("ref", "Reference", "text")], optional=True),
+            # Damage and expiry returns from shops (photo as evidence when sent as a message): the return-to-company list.
+            _rt("returns", "Damage and expiry returns", "21:00",
+                [_f("party", "Shop / party", "text"), _f("sku", "SKU", "text", True, lookup="sku", severity="warn"),
+                 _f("batch", "Batch", "text"), _f("qty", "Qty", required=True),
+                 _f("reason", "Reason (damage/expiry/other)", "text", True), _f("dsr", "DSR", "text")], optional=True),
+            # Closing stock by batch, for expiry alerts (the plain closing stock stays as it is).
+            _rt("stock_batches", "Stock by batch and expiry", "23:00",
+                [_f("sku", "SKU", "text", True, lookup="sku"), _f("batch", "Batch", "text", True),
+                 _f("expiry", "Expiry date", "date", True), _f("qty", "Qty", required=True)],
+                ["sku", "batch"], optional=True),
             # Shop order memo, usually sent as a photo: one row per memo line. The reader fills line_no in order.
             _rt("order_memo", "Shop order memos", "21:00",
                 [_f("memo_no", "Memo no", "text", True), _f("line_no", "Line no", "integer", True),
                  _f("dsr", "DSR", "text"), _f("party", "Shop / party", "text", True),
                  _f("sku", "SKU", "text", True, lookup="sku", severity="warn"),
                  _f("qty", "Qty", required=True), _f("rate", "Rate"), _f("amount", "Amount", required=True),
-                 _f("memo_total", "Memo total (as written)")],
+                 _f("memo_total", "Memo total (as written)"), _f("free_qty", "Free qty (scheme)")],
                 ["memo_no", "line_no"], [{"type": "product", "fields": ["qty", "rate"], "equals": "amount",
                                           "severity": "warn"},
                                          {"type": "group_total", "fields": ["amount", "memo_no"], "equals": "memo_total",
@@ -204,6 +219,15 @@ def apply_model(key: str, user: User = Depends(require(*STAFF))):
                          json.dumps(rt["rules"]), [] if rt["head_office"] or rt["optional"] else None))
             if cur.fetchone():
                 created.append(f"report_type:{rt['code']}")
+                continue
+            # already there: add the model's newer optional fields (e.g. collections.dsr); never change existing ones
+            cur.execute("SELECT fields FROM report_types WHERE code = %s", (rt["code"],))
+            have = {f["name"] for f in cur.fetchone()["fields"]}
+            extra = [f for f in rt["fields"] if f["name"] not in have and not f.get("required")]
+            if extra:
+                cur.execute("UPDATE report_types SET fields = fields || %s::jsonb WHERE code = %s",
+                            (json.dumps(extra), rt["code"]))
+                created += [f"field:{rt['code']}.{f['name']}" for f in extra]
         for code, name, rt_code, field, agg, denominator, unit in m["kpis"]:
             cur.execute("INSERT INTO kpis (tenant_id, code, version, name, report_type, field, agg, denominator, unit,"
                         " created_by) SELECT %s, %s, 1, %s, %s, %s, %s, %s, %s, %s"

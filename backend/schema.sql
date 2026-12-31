@@ -718,3 +718,68 @@ GRANT EXECUTE ON FUNCTION whatsapp_verify(text, text) TO mis_app;
 -- waited for another's lock got an earlier time than the file it was built on. clock_timestamp() is when the row is
 -- written: the file written last is the latest.
 ALTER TABLE submissions ALTER COLUMN received_at SET DEFAULT clock_timestamp();
+
+-- Beat plan: which shops a DSR is meant to visit on which weekday (ISO 1 = Monday ... 5 = Friday, 6, 7).
+CREATE TABLE IF NOT EXISTS beat_plans (
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    branch_id  uuid NOT NULL REFERENCES branches(id),
+    dsr        text NOT NULL,
+    dsr_norm   text NOT NULL,
+    weekday    smallint NOT NULL CHECK (weekday BETWEEN 1 AND 7),
+    party      text NOT NULL,
+    party_norm text NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, branch_id, dsr_norm, weekday, party_norm)
+);
+-- Company offers on a product: buy `buy_qty`, get `free_qty` free, between two dates; the company pays claim_rate a
+-- free unit (empty = the product's unit price).
+CREATE TABLE IF NOT EXISTS schemes (
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    code       text NOT NULL,
+    name       text NOT NULL,
+    sku        text NOT NULL,
+    sku_norm   text NOT NULL,
+    buy_qty    numeric(12,2) NOT NULL CHECK (buy_qty > 0),
+    free_qty   numeric(12,2) NOT NULL CHECK (free_qty > 0),
+    starts     date NOT NULL,
+    ends       date NOT NULL CHECK (ends >= starts),
+    claim_rate numeric(14,2) CHECK (claim_rate >= 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, code)
+);
+-- A DSR's check-in at a shop: taken only when the DSR presses the button (time, and the phone's location if the
+-- DSR allows it). Not tracking. Deleted with the company's file retention.
+CREATE TABLE IF NOT EXISTS visits (
+    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id  uuid NOT NULL REFERENCES tenants(id),
+    branch_id  uuid NOT NULL REFERENCES branches(id),
+    user_id    uuid NOT NULL REFERENCES users(id),
+    dsr        text NOT NULL,
+    dsr_norm   text NOT NULL,
+    party      text NOT NULL,
+    party_norm text NOT NULL,
+    at         timestamptz NOT NULL DEFAULT clock_timestamp(),
+    lat        numeric(9,6),
+    lon        numeric(9,6),
+    accuracy_m integer
+);
+CREATE INDEX IF NOT EXISTS visits_day ON visits (tenant_id, branch_id, at);
+DO $$
+DECLARE t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['beat_plans','schemes','visits'] LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
+        EXECUTE format('CREATE POLICY tenant_isolation ON %I
+                        USING (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)
+                        WITH CHECK (tenant_id = nullif(current_setting(''app.tenant_id'', true), '''')::uuid)', t);
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO mis_app', t);
+    END LOOP;
+    FOREACH t IN ARRAY ARRAY['beat_plans','visits'] LOOP
+        EXECUTE format('DROP POLICY IF EXISTS branch_scope ON %I', t);
+        EXECUTE format('CREATE POLICY branch_scope ON %I AS RESTRICTIVE FOR SELECT
+                        USING ((SELECT app_branch_scope()) IS NULL OR branch_id = ANY((SELECT app_branch_scope())::uuid[]))', t);
+    END LOOP;
+END
+$$;

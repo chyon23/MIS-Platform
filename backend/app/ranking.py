@@ -85,8 +85,9 @@ def people_ranking(cur, end: dt.date, days: int) -> dict | None:
     """Per person (branch + name) over `days` ending `end`: sales, days reported, strike rate and lines per call
     (when the report has visits / orders / lines), best sales first. The latest day is compared with the person's
     own last 8 weeks (same robust test as the KPI signals). None when no report type has a person field."""
-    cur.execute("SELECT id, code, name, fields FROM report_types WHERE fields @> %s::jsonb ORDER BY code LIMIT 1",
-                (f'[{{"name": "{PERSON_FIELD}"}}]',))
+    # the report keyed by the person (DSR daily sales) first; collections and memos also name a DSR, but per row
+    cur.execute("SELECT id, code, name, fields FROM report_types WHERE fields @> %s::jsonb"
+                " ORDER BY NOT (%s = ANY(key_fields)), code LIMIT 1", (f'[{{"name": "{PERSON_FIELD}"}}]', PERSON_FIELD))
     rt = cur.fetchone()
     if not rt:
         return None
@@ -161,6 +162,28 @@ def field_lines(cur, day: dt.date) -> tuple[list[str], list[str]]:
         names = ", ".join(f"{x['party']} ({x['days_since']}d)" for x in lost[:3])
         en += [f"Regular shops not ordering: {len(lost)} ({names})", ""]
         bn += [f"নিয়মিত দোকান অর্ডার দিচ্ছে না: {len(lost)}টি ({names})", ""]
+    from . import field_ops
+    missing = field_ops.missing_dsrs(cur, day)
+    if missing:
+        names = ", ".join(f"{m['dsr']} ({m['branch']})" for m in missing[:8]) + (" ..." if len(missing) > 8 else "")
+        en += [f"DSRs who did not report: {len(missing)} ({names})", ""]
+        bn += [f"রিপোর্ট দেননি এমন DSR: {len(missing)} জন ({names})", ""]
+    alerts = field_ops.exceptions(cur, day)
+    if alerts:
+        text = {"sales_drop": "sales down", "returns_high": "returns high", "shop_risk": "dues up, orders down"}
+        names = ", ".join(f"{a['who']} ({text[a['kind']]})" for a in alerts[:6])
+        en += [f"Exceptions: {len(alerts)} ({names})", ""]
+        bn += [f"ব্যতিক্রম: {len(alerts)}টি ({names})", ""]
+    held = [c for c in field_ops.cash_in_hand(cur, day) if c["days_held"] >= 3]
+    if held:
+        names = ", ".join(f"{c['dsr']} Tk {c['in_hand']} ({c['days_held']}d)" for c in held[:5])
+        en += [f"Cash held 3+ days: {len(held)} DSR ({names})", ""]
+        bn += [f"৩ দিনের বেশি হাতে টাকা: {len(held)} জন DSR ({names})", ""]
+    soon = [x for x in field_ops.expiry(cur, day) if x["days_left"] <= 30]
+    if soon:
+        names = ", ".join(f"{x['sku']}/{x['batch']} {x['days_left']}d" for x in soon[:5])
+        en += [f"Expiring within 30 days: {len(soon)} batch(es) ({names})", ""]
+        bn += [f"৩০ দিনের মধ্যে মেয়াদ শেষ: {len(soon)}টি ব্যাচ ({names})", ""]
     low = insights.stock_cover(cur, day)
     if low:
         names = ", ".join(f"{x['sku']} @{x['branch']} {x['days_left']}d" for x in low[:3])

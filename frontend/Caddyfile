@@ -20,8 +20,8 @@
 			Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 			X-Content-Type-Options nosniff
 			Referrer-Policy no-referrer
-			# camera and microphone for memo photos and voice reports, only from this site
-			Permissions-Policy "camera=(self), microphone=(self), geolocation=()"
+			# camera, microphone and location for memo photos, voice reports and shop check-ins, only from this site
+			Permissions-Policy "camera=(self), microphone=(self), geolocation=(self)"
 		}
 	}
 }

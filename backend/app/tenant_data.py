@@ -27,7 +27,7 @@ from .files import storage_root
 router = APIRouter()
 
 # Every table holding company rows, children before parents (the order deletion needs; export just reverses it).
-TABLES = ["whatsapp_drafts", "parties", "dsr_targets", "holidays", "layouts", "ai_drafts", "kpi_alerts", "kpi_thresholds", "kpis", "recon_items", "recon_runs", "recon_defs",
+TABLES = ["whatsapp_drafts", "visits", "beat_plans", "schemes", "parties", "dsr_targets", "holidays", "layouts", "ai_drafts", "kpi_alerts", "kpi_thresholds", "kpis", "recon_items", "recon_runs", "recon_defs",
           "report_recipients", "report_schedules", "report_runs", "submission_rows", "submissions", "mappings",
           "targets", "skus", "api_keys", "feed_keys", "tenant_settings", "audit_log", "users", "branches",
           "report_types"]

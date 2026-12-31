@@ -87,7 +87,7 @@ export function Upload({ me, reportTypes }: { me: Me; reportTypes: ReportType[] 
       )}
 
       <ChatReport branchId={isSubmitter ? null : branchId} onSent={refresh} />
-      {isSubmitter && reportTypes.some((rt) => rt.code === "order_memo") && <DsrPage branchId={null} />}
+      {isSubmitter && reportTypes.some((rt) => rt.code === "order_memo") && <DsrPage branchId={null} checkIn />}
 
       <form className="card" onSubmit={submit}>
         <h2>{t.tabUpload}</h2>

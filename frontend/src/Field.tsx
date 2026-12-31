@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { serverText, useT } from "./i18n";
+import { CheckIn, FieldOps } from "./FieldOps";
 
 interface DsrInfo {
   dsr: string; date: string;
@@ -17,7 +18,7 @@ const tk = (v: string) => Number(v).toLocaleString("en-IN", { maximumFractionDig
 const DSR_KEY = "mis_dsr";
 
 /** A DSR's own page: today's orders, this month's sales, and the invoices to collect. */
-export function DsrPage({ branchId }: { branchId: string | null }) {
+export function DsrPage({ branchId, checkIn = false }: { branchId: string | null; checkIn?: boolean }) {
   const t = useT();
   const [names, setNames] = useState<string[]>([]);
   const [dsr, setDsr] = useState(localStorage.getItem(DSR_KEY) ?? "");
@@ -43,6 +44,7 @@ export function DsrPage({ branchId }: { branchId: string | null }) {
         </select>
       </label>
       {error && <p className="msg error" role="alert">{error}</p>}
+      {checkIn && dsr && <CheckIn dsr={dsr} />}
       {info && (
         <>
           <div className="stat-row">
@@ -129,6 +131,7 @@ export function Field() {
           </div>
         )}
       </section>
+      <FieldOps />
       <DsrPage branchId={null} />
     </div>
   );
